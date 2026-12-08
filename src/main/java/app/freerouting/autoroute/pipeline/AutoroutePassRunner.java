@@ -76,6 +76,7 @@ final class AutoroutePassRunner {
         autorouteItemList.addAll(0, planeItems);
       }
       priorityItemsFirst(autorouteItemList);
+      pairLegsTogether(autorouteItemList);
 
       // freerouting.net: the balls of ball grid parts first in the first pass, ring by ring
       // (router.autorouter.ball_escape_order); a retry plan still goes ahead of them.
@@ -489,6 +490,54 @@ final class AutoroutePassRunner {
     autorouteItemList.addAll(planeItems);
     autorouteItemList.addAll(priorityItems);
     autorouteItemList.addAll(otherItems);
+  }
+
+  /**
+   * free-router fork: with the pair corridor on, the items of a pair's second leg are moved right
+   * behind the first item of its partner, so the second leg is routed while the space along the
+   * first is still free. Nothing moves when the corridor is off.
+   */
+  private void pairLegsTogether(List<Item> items) {
+    if (router.settings.autorouter == null
+        || router.settings.autorouter.pairCorridorCost == null
+        || router.settings.autorouter.pairCorridorCost <= 0) {
+      return;
+    }
+    Map<Integer, Integer> partnerOf = new LinkedHashMap<>();
+    for (Item item : items) {
+      for (int i = 0; i < item.netCount(); i++) {
+        int net = item.getNetNumber(i);
+        if (!partnerOf.containsKey(net)) {
+          partnerOf.put(
+              net,
+              app.freerouting.autoroute.maze.PairCorridor.partnerNet(
+                  router.board, router.settings, net));
+        }
+      }
+    }
+    List<Item> out = new ArrayList<>(items.size());
+    Set<Item> placed = new HashSet<>();
+    Set<Integer> pulled = new HashSet<>();
+    for (Item item : items) {
+      if (!placed.add(item)) {
+        continue;
+      }
+      out.add(item);
+      if (item.netCount() != 1) {
+        continue;
+      }
+      int partner = partnerOf.getOrDefault(item.getNetNumber(0), -1);
+      if (partner > 0 && pulled.add(partner)) {
+        pulled.add(item.getNetNumber(0));
+        for (Item other : items) {
+          if (other.netCount() == 1 && other.getNetNumber(0) == partner && placed.add(other)) {
+            out.add(other);
+          }
+        }
+      }
+    }
+    items.clear();
+    items.addAll(out);
   }
 
   private boolean isRoutedFirst(Item item) {

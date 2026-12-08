@@ -4,6 +4,7 @@ import app.freerouting.autoroute.AutorouteAttemptResult;
 import app.freerouting.autoroute.AutorouteAttemptState;
 import app.freerouting.autoroute.maze.AutorouteControl;
 import app.freerouting.autoroute.maze.AutorouteEngine;
+import app.freerouting.autoroute.maze.PairCorridor;
 import app.freerouting.board.facade.BasicBoard;
 import app.freerouting.board.facade.RoutingBoard;
 import app.freerouting.board.model.items.ConductionArea;
@@ -152,6 +153,15 @@ final class AutorouteConnectionRouter {
               ? router.ripupMemory.netsNotToRip(routeNetNo)
               : router.netsNotToRipFor(routeNetNo);
       autorouteControl.removeUnconnectedVias = router.isRemoveUnconnectedVias();
+      // free-router fork: the second leg of a differential pair follows the first, and does not
+      // rip it up.
+      autorouteControl.pairCorridor =
+          PairCorridor.build(router.board, router.settings, routeNetNo, autorouteControl);
+      if (autorouteControl.pairCorridor != null) {
+        Set<Integer> keep = new TreeSet<>(autorouteControl.netsNotToRip);
+        keep.add(autorouteControl.pairCorridor.partnerNet);
+        autorouteControl.netsNotToRip = keep;
+      }
 
       Set<Item> unconnectedSet = item.getUnconnectedSet(routeNetNo);
       if (unconnectedSet.isEmpty()) {

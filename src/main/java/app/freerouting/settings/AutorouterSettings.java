@@ -197,6 +197,43 @@ public class AutorouterSettings implements Serializable, Cloneable {
   @Schema(description = "Pre-place straight exit stubs for fine-pitch pins with exact clearance")
   public Boolean exitStubs;
 
+  /**
+   * free-router fork: differential pairs routed as coupled pairs, in addition to the pairs detected
+   * by net name: "P/N,P/N" (net names).
+   */
+  @SerializedName("pairs")
+  @Schema(description = "free-router fork: explicit differential pairs, 'P/N,P/N'")
+  public String pairs;
+
+  /**
+   * free-router fork: surcharge factor for maze steps of a pair leg outside the corridor along its
+   * already routed partner. Null or 0 = off (stock behaviour).
+   */
+  @SerializedName("pair_corridor_cost")
+  @Schema(description = "free-router fork: pair corridor surcharge factor (0 = off)")
+  public Double pairCorridorCost;
+
+  /** free-router fork: corridor half width as a multiple of the pair pitch (default 1.5). */
+  @SerializedName("pair_corridor_radius")
+  @Schema(description = "free-router fork: pair corridor radius in pair pitches (default 1.5)")
+  public Double pairCorridorRadius;
+
+  /**
+   * free-router fork: after routing, pull parallel segments of the two legs of each pair together
+   * to the pair pitch (clearance checked). Null or false = off.
+   */
+  @SerializedName("pair_couple_pull")
+  @Schema(description = "free-router fork: pull pair legs together after routing")
+  public Boolean pairCouplePull;
+
+  /**
+   * free-router fork: after routing, lengthen the shorter leg of each pair with meanders until the
+   * skew is within this many mm. Null or 0 = off.
+   */
+  @SerializedName("pair_skew_target_mm")
+  @Schema(description = "free-router fork: meander the shorter pair leg to this skew (0 = off)")
+  public Double pairSkewTargetMm;
+
   @Override
   public AutorouterSettings clone() {
     try {

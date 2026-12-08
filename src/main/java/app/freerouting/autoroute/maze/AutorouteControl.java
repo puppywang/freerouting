@@ -148,6 +148,9 @@ public class AutorouteControl {
   /** The minimal cost value of all cheap vias. */
   public double minCheapViaCost;
 
+  /** free-router fork: corridor along the routed partner of a differential pair, or null. */
+  public PairCorridor pairCorridor;
+
   /** Creates a new instance of AutorouteControl for the input net. */
   public AutorouteControl(RoutingBoard board, int netNumber, RouterSettings settings) {
     this(board, settings, settings.getTraceCosts());

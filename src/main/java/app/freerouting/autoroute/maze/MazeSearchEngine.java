@@ -1027,14 +1027,17 @@ public class MazeSearchEngine {
       }
     }
 
-    double expansionValue =
-        fromElement.expansionValue
-            + addCosts
-            + bendCostPenalty
-            + shapeEntryMiddle.weightedDistance(
-                fromElement.shapeEntry.a.middlePoint(fromElement.shapeEntry.b),
-                ctrl.traceCosts[layer].horizontal(),
-                ctrl.traceCosts[layer].vertical());
+    double stepCost =
+        shapeEntryMiddle.weightedDistance(
+            fromElement.shapeEntry.a.middlePoint(fromElement.shapeEntry.b),
+            ctrl.traceCosts[layer].horizontal(),
+            ctrl.traceCosts[layer].vertical());
+    double expansionValue = fromElement.expansionValue + addCosts + bendCostPenalty + stepCost;
+    if (ctrl.pairCorridor != null) {
+      // free-router fork: keep the second leg of a differential pair next to the first.
+      expansionValue +=
+          ctrl.pairCorridor.surcharge(fromElement.shapeEntry, shapeEntry, layer, stepCost);
+    }
     double sortingValue =
         expansionValue + this.destinationDistance.calculate(shapeEntryMiddle, layer);
     boolean roomRipped =
