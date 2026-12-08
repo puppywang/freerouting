@@ -4,79 +4,184 @@ import app.freerouting.board.facade.RoutingBoard;
 import app.freerouting.board.model.items.Item;
 import app.freerouting.board.model.structure.Unit;
 import app.freerouting.board.trace.PolylineTrace;
+import app.freerouting.drc.NetIncompletes;
+import app.freerouting.geometry.planar.FloatPoint;
 import app.freerouting.geometry.planar.IntPoint;
 import app.freerouting.geometry.planar.Point;
 import app.freerouting.geometry.planar.Polyline;
+import app.freerouting.rules.Net;
 import app.freerouting.settings.RouterSettings;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * free-router fork: length matching of differential pairs, approach (c) "meander insertion".
+ * free-router fork: length matching by meanders, after routing.
  *
- * <p>After routing, the shorter leg of each pair gets rectangular single-sided bumps on its longest
- * straight segments until the skew is within {@code autorouter.pair_skew_target_mm}. Every
- * candidate polyline is checked with the board's own clearance check ({@link
- * RoutingBoard#checkPolylineTrace}) before it replaces the trace, so the result is DRC clean by
- * construction. Bump amplitude, width and gap come from the meander_* router settings.
+ * <ul>
+ *   <li>Differential pairs ({@link PairRules} with a skew target): the shorter leg gets bumps until
+ *       the length difference is within the target.
+ *   <li>Single nets with a minimum length ({@code (circuit (length max min))} in the design file):
+ *       bumps until the net is at least that long. Nets of a matched pair are left to the pair.
+ * </ul>
  *
- * <p>Runs on the pairs {@link PairRules} gives a skew target (off by default).
+ * <p>Bumps are rectangles with 45 degree chamfered corners ({@link MeanderGeometry}), put in as
+ * runs of equal bumps on one segment, the legs of all bumps the meander spacing apart; height and
+ * number sized to what is still missing, between the min and max meander amplitude. Where they go:
+ *
+ * <ol>
+ *   <li>Straight orthogonal or diagonal segments that do not run next to the partner leg, nearest
+ *       first to where the length difference comes from ({@link SkewSource}); on a segment the
+ *       position nearest to it first, the side away from the partner first, then the other side;
+ *       height from the needed one down to the minimum.
+ *   <li>Only when none of those takes a bump: segments next to the partner, on the side away from
+ *       it only. If bumps of at most one pair pitch can make up the difference (estimated from the
+ *       room on the segments before the first bump), they stay that low: the pair opens up by at
+ *       most one pitch, so it still counts as running together. Otherwise they get the full height:
+ *       fewer bumps for the same length, so the least length runs apart.
+ * </ol>
+ *
+ * Meandering both legs of a coupled stretch together would keep them together but does not change
+ * the difference: at the two turns at the base of a bump one leg runs on the outside, at the two
+ * turns at its top the other one, so both gain the same length.
  */
 final class PairLengthMatcher {
 
   private PairLengthMatcher() {}
 
+  /** Meander parameters in board units. */
+  private record Params(double hMin, double hMax, double gap, double perMm) {}
+
+  /** A segment that may take a bump; rank: lower first. */
+  private record Seg(
+      PolylineTrace trace, int index, IntPoint a, IntPoint b, boolean coupled, double rank) {}
+
+  /**
+   * A run of bumps put in: length added, distance of its middle from the source (-1 if none),
+   * whether it is on a segment next to the partner, number of bumps.
+   */
+  private record Placed(double added, double fromSource, boolean coupled, int bumps) {}
+
   /** Returns a log line, or null when nothing was done. */
   static String apply(RoutingBoard board, RouterSettings settings) {
-    List<PairRules.PairRule> rules =
-        PairRules.resolve(board, settings).stream().filter(PairRules.PairRule::match).toList();
-    if (rules.isEmpty()) {
-      return null;
-    }
     double perMm = board.communication.physicalToBoard(1.0, Unit.MM);
-    double hMin = mm(settings.meanderMinAmplitudeMm, 0.2) * perMm;
-    double hMax = mm(settings.meanderMaxAmplitudeMm, 1.0) * perMm;
-    double gap = mm(settings.meanderSpacingMm, 0.6) * perMm;
+    Params p =
+        new Params(
+            mm(settings.meanderMinAmplitudeMm, 0.2) * perMm,
+            mm(settings.meanderMaxAmplitudeMm, 1.0) * perMm,
+            mm(settings.meanderSpacingMm, 0.6) * perMm,
+            perMm);
     StringBuilder log = new StringBuilder();
-    for (PairRules.PairRule rule : rules) {
-      int[] pair = {rule.a(), rule.b()};
-      double target = rule.skewTarget();
-      double lp = netLength(board, pair[0]);
-      double ln = netLength(board, pair[1]);
-      if (lp <= 0 || ln <= 0 || Math.abs(lp - ln) <= target) {
-        continue;
+    Set<Integer> pairNets = new HashSet<>();
+    for (PairRules.PairRule rule : PairRules.resolve(board, settings)) {
+      if (rule.match()) {
+        pairNets.add(rule.a());
+        pairNets.add(rule.b());
+        matchPair(board, rule, p, log);
       }
-      int shortNet = lp < ln ? pair[0] : pair[1];
-      int longNet = lp < ln ? pair[1] : pair[0];
-      double before = Math.abs(lp - ln);
-      double deficit = before;
-      int bumps = 0;
-      // Each pass meanders one segment; stop when matched or nothing more fits.
-      for (int guard = 0; guard < 50 && deficit > target; guard++) {
-        double added = meanderOnce(board, shortNet, longNet, deficit, hMin, hMax, gap);
-        if (added <= 0) {
-          break;
-        }
-        deficit -= added;
-        bumps++;
-      }
-      double after = Math.abs(netLength(board, pair[0]) - netLength(board, pair[1]));
-      log.append(
-          String.format(
-              "%s%s/%s skew %.2f -> %.2f mm (%d meander segment(s))",
-              log.isEmpty() ? "" : "; ",
-              board.rules.nets.get(pair[0]).name,
-              board.rules.nets.get(pair[1]).name,
-              before / perMm,
-              after / perMm,
-              bumps));
     }
-    return log.isEmpty() ? null : "Pair length matching: " + log;
+    for (int netNo = 1; netNo <= board.rules.nets.maxNetNumber(); netNo++) {
+      if (!pairNets.contains(netNo)) {
+        matchNet(board, netNo, p, log);
+      }
+    }
+    return log.isEmpty() ? null : "Length matching: " + log;
   }
 
   private static double mm(Double v, double dflt) {
     return v != null && v > 0 ? v : dflt;
+  }
+
+  private static void matchPair(
+      RoutingBoard board, PairRules.PairRule rule, Params p, StringBuilder log) {
+    double target = rule.skewTarget();
+    double lp = netLength(board, rule.a());
+    double ln = netLength(board, rule.b());
+    if (lp <= 0 || ln <= 0 || Math.abs(lp - ln) <= target) {
+      return;
+    }
+    int shortNet = lp < ln ? rule.a() : rule.b();
+    int longNet = lp < ln ? rule.b() : rule.a();
+    double before = Math.abs(lp - ln);
+    SkewSource.Result src =
+        SkewSource.locate(
+            path(board, shortNet), path(board, longNet), 0.25 * p.perMm(), 3.0 * p.perMm());
+    FloatPoint at = src != null ? src.at() : null;
+    // next to the partner: small bumps keep the pair coupled; if they cannot make up the
+    // difference, full ones (fewest bumps, so the least length runs apart)
+    boolean full = smallBumpCapacity(board, shortNet, longNet, p) < before - target;
+    double deficit = before;
+    int bumps = 0;
+    int coupledBumps = 0;
+    double fromSource = 0;
+    for (int guard = 0; guard < 100 && deficit > target; guard++) {
+      Placed placed = placeOne(board, shortNet, longNet, deficit, at, p, full);
+      if (placed == null) {
+        break;
+      }
+      bumps += placed.bumps();
+      coupledBumps += placed.coupled() ? placed.bumps() : 0;
+      fromSource += placed.fromSource() * placed.bumps();
+      deficit = netLength(board, longNet) - netLength(board, shortNet);
+    }
+    double after = Math.abs(netLength(board, rule.a()) - netLength(board, rule.b()));
+    log.append(log.isEmpty() ? "" : "; ")
+        .append(
+            String.format(
+                "%s/%s skew %.2f -> %.2f mm (%d bump(s), %d next to the partner, %s there",
+                board.rules.nets.get(rule.a()).name,
+                board.rules.nets.get(rule.b()).name,
+                before / p.perMm(),
+                after / p.perMm(),
+                bumps,
+                coupledBumps,
+                full ? "full height" : "at most one pitch high"));
+    if (at != null) {
+      log.append(
+          String.format(
+              ", skew source (%.2f, %.2f) mm with %.0f%% of it within 3 mm",
+              at.x / p.perMm(), at.y / p.perMm(), 100 * src.share()));
+      if (bumps > 0) {
+        log.append(
+            String.format(", bumps %.1f mm from it on average", fromSource / bumps / p.perMm()));
+      }
+    }
+    log.append(')');
+  }
+
+  private static void matchNet(RoutingBoard board, int netNo, Params p, StringBuilder log) {
+    Net net = board.rules.nets.get(netNo);
+    if (net == null) {
+      return;
+    }
+    double min = net.getMinimumTraceLength();
+    if (min <= 0) {
+      return;
+    }
+    double before = netLength(board, netNo);
+    if (before <= 0 || before >= min) {
+      return;
+    }
+    if (new NetIncompletes(netNo, board.getConnectableItems(netNo), board).count() > 0) {
+      return;
+    }
+    int bumps = 0;
+    double len = before;
+    for (int guard = 0; guard < 100 && len < min; guard++) {
+      Placed placed = placeOne(board, netNo, -1, min - len, null, p, true);
+      if (placed == null) {
+        break;
+      }
+      bumps += placed.bumps();
+      len = netLength(board, netNo);
+    }
+    log.append(log.isEmpty() ? "" : "; ")
+        .append(
+            String.format(
+                "%s length %.2f -> %.2f mm, min %.2f mm (%d bump(s))",
+                net.name, before / p.perMm(), len / p.perMm(), min / p.perMm(), bumps));
   }
 
   static double netLength(RoutingBoard board, int netNo) {
@@ -89,189 +194,330 @@ final class PairLengthMatcher {
     return len;
   }
 
+  private static List<PolylineTrace> traces(RoutingBoard board, int netNo) {
+    List<PolylineTrace> out = new ArrayList<>();
+    if (netNo <= 0) {
+      return out;
+    }
+    for (Item item : board.getConnectableItems(netNo)) {
+      if (item instanceof PolylineTrace t) {
+        out.add(t);
+      }
+    }
+    return out;
+  }
+
+  /** The main path of a net through its traces (see {@link SkewSource#mainPath}). */
+  private static List<FloatPoint> path(RoutingBoard board, int netNo) {
+    List<List<FloatPoint>> corners = new ArrayList<>();
+    double tol = 1;
+    for (PolylineTrace t : traces(board, netNo)) {
+      List<FloatPoint> c = new ArrayList<>();
+      for (Point q : t.polyline().corners()) {
+        c.add(q.toFloat());
+      }
+      corners.add(c);
+      tol = Math.max(tol, t.getHalfWidth());
+    }
+    return SkewSource.mainPath(corners, tol);
+  }
+
   /**
-   * Puts bumps on the longest straight segment of {@code netNo} that takes them, preferring
-   * segments that do not run next to the partner (bumps there would break the coupling); returns
-   * the length added (0 if no segment does).
+   * Puts one bump on {@code netNo}; null if none fits anywhere. {@code full}: bumps next to the
+   * partner may be full height, else at most one pitch.
    */
-  private static double meanderOnce(
+  private static Placed placeOne(
       RoutingBoard board,
       int netNo,
       int partnerNet,
       double deficit,
-      double hMin,
-      double hMax,
-      double gap) {
-    record Seg(PolylineTrace trace, int index, double length, boolean coupled) {}
-    List<PolylineTrace> partner = new ArrayList<>();
-    for (Item item : board.getConnectableItems(partnerNet)) {
-      if (item instanceof PolylineTrace t) {
-        partner.add(t);
+      FloatPoint source,
+      Params p,
+      boolean full) {
+    List<PolylineTrace> own = traces(board, netNo);
+    List<PolylineTrace> partner = traces(board, partnerNet);
+    for (Seg s : segments(own, partner, source, p)) {
+      Placed placed = tryBump(board, s, own, partner, deficit, source, p, full);
+      if (placed != null) {
+        return placed;
       }
     }
+    return null;
+  }
+
+  /**
+   * Length that bumps could add on the short leg if those next to the partner stay at most one
+   * pitch high: an estimate from the room on each segment, before any bump is put in.
+   */
+  private static double smallBumpCapacity(RoutingBoard board, int netNo, int partnerNet, Params p) {
+    List<PolylineTrace> partner = traces(board, partnerNet);
+    double cap = 0;
+    for (Seg s : segments(traces(board, netNo), partner, null, p)) {
+      PolylineTrace t = s.trace();
+      double h = s.coupled() ? coupledHeight(t, partner, p) : p.hMax();
+      double c = Math.min(p.gap(), h) / 4;
+      double span = p.gap() + 2 * c;
+      double between = p.gap() - 2 * c;
+      double margin = endMargin(t, p);
+      double usable = Math.hypot(s.b().x - s.a().x, s.b().y - s.a().y) - 2 * margin;
+      if (usable >= span) {
+        int n = (int) Math.floor((usable + between) / (span + between));
+        cap += n * (2 * h - MeanderGeometry.CHAMFER_LOSS * c);
+      }
+    }
+    return cap;
+  }
+
+  /**
+   * Straight length kept at each end of a segment before a bump starts: half the meander spacing,
+   * at least the net's own clearance. A bump never starts right at a corner (no sharp angles);
+   * whether it comes too close to the neighbouring segments is checked on its corners.
+   */
+  private static double endMargin(PolylineTrace t, Params p) {
+    double own =
+        2.0 * t.getHalfWidth()
+            + t.board.rules.clearanceMatrix.getValue(
+                t.clearanceClassIndex(), t.clearanceClassIndex(), t.getLayer(), false);
+    return Math.max(p.gap() / 2, own);
+  }
+
+  /** Height cap of a bump next to the partner: one pair pitch, at least the minimum amplitude. */
+  private static double coupledHeight(PolylineTrace t, List<PolylineTrace> partner, Params p) {
+    double pitch = Double.MAX_VALUE;
+    for (PolylineTrace q : partner) {
+      if (q.getLayer() == t.getLayer()) {
+        pitch = Math.min(pitch, pitch(t, q));
+      }
+    }
+    return Math.min(p.hMax(), Math.max(p.hMin(), pitch));
+  }
+
+  /**
+   * Segments of {@code own} that may take a bump, in the order to try them: away from the partner
+   * first, then nearest to the source (or longest first without one).
+   */
+  private static List<Seg> segments(
+      List<PolylineTrace> own, List<PolylineTrace> partner, FloatPoint source, Params p) {
     List<Seg> segs = new ArrayList<>();
-    for (Item item : board.getConnectableItems(netNo)) {
-      if (!(item instanceof PolylineTrace t) || t.isUserFixed()) {
+    for (PolylineTrace t : own) {
+      if (t.isUserFixed()) {
         continue;
       }
       Point[] c = t.polyline().corners();
       for (int i = 0; i + 1 < c.length; i++) {
         if (c[i] instanceof IntPoint a
             && c[i + 1] instanceof IntPoint b
-            && direction(a, b) != null) {
-          segs.add(
-              new Seg(t, i, Math.hypot(b.x - a.x, b.y - a.y), runsAlongside(t, a, b, partner)));
+            && MeanderGeometry.direction(a, b) != null) {
+          double len = Math.hypot((double) b.x - a.x, (double) b.y - a.y);
+          if (len < 2 * endMargin(t, p) + p.gap()) {
+            continue; // too short for any bump
+          }
+          double rank =
+              source != null
+                  ? MeanderGeometry.pointSegment(source, a.toFloat(), b.toFloat())
+                  : -len;
+          segs.add(new Seg(t, i, a, b, runsAlongside(t, a, b, partner), rank));
         }
       }
     }
-    segs.sort(
-        Comparator.comparing(Seg::coupled)
-            .thenComparing(Comparator.comparingDouble(Seg::length).reversed()));
-    for (Seg s : segs) {
-      double added = tryBumps(board, s.trace(), s.index(), deficit, hMin, hMax, gap);
-      if (added > 0) {
-        return added;
-      }
-    }
-    return 0;
+    segs.sort(Comparator.comparing(Seg::coupled).thenComparingDouble(Seg::rank));
+    return segs;
   }
 
   /** Whether the middle of segment a-b lies within 2.5 pair pitches of a partner trace. */
   private static boolean runsAlongside(
       PolylineTrace t, IntPoint a, IntPoint b, List<PolylineTrace> partner) {
-    app.freerouting.geometry.planar.FloatPoint mid =
-        new app.freerouting.geometry.planar.FloatPoint(
-            (a.x + (double) b.x) / 2, (a.y + (double) b.y) / 2);
-    for (PolylineTrace p : partner) {
-      if (p.getLayer() != t.getLayer()) {
-        continue;
-      }
-      int clearance =
-          t.board.rules.clearanceMatrix.getValue(
-              t.clearanceClassIndex(), p.clearanceClassIndex(), t.getLayer(), false);
-      double pitch = t.getHalfWidth() + p.getHalfWidth() + clearance;
-      if (p.polyline().distance(mid) <= 2.5 * pitch) {
+    FloatPoint mid = new FloatPoint((a.x + (double) b.x) / 2, (a.y + (double) b.y) / 2);
+    for (PolylineTrace q : partner) {
+      if (q.getLayer() == t.getLayer() && q.polyline().distance(mid) <= 2.5 * pitch(t, q)) {
         return true;
       }
     }
     return false;
   }
 
-  /** Unit step of an orthogonal or diagonal segment, as integers, or null. */
-  private static int[] direction(IntPoint a, IntPoint b) {
-    long dx = (long) b.x - a.x;
-    long dy = (long) b.y - a.y;
-    if (dx == 0 && dy == 0) {
-      return null;
+  /** Centre to centre distance of t and q at minimum clearance. */
+  private static double pitch(PolylineTrace t, PolylineTrace q) {
+    int clearance =
+        t.board.rules.clearanceMatrix.getValue(
+            t.clearanceClassIndex(), q.clearanceClassIndex(), t.getLayer(), false);
+    return t.getHalfWidth() + q.getHalfWidth() + clearance;
+  }
+
+  private static double partnerDistance(FloatPoint at, int layer, List<PolylineTrace> partner) {
+    double best = Double.MAX_VALUE;
+    for (PolylineTrace q : partner) {
+      if (q.getLayer() == layer) {
+        best = Math.min(best, q.polyline().distance(at));
+      }
     }
-    if (dx == 0 || dy == 0 || Math.abs(dx) == Math.abs(dy)) {
-      return new int[] {Long.signum(dx), Long.signum(dy)};
+    return best;
+  }
+
+  private static Placed tryBump(
+      RoutingBoard board,
+      Seg seg,
+      List<PolylineTrace> own,
+      List<PolylineTrace> partner,
+      double deficit,
+      FloatPoint source,
+      Params p,
+      boolean full) {
+    PolylineTrace t = seg.trace();
+    IntPoint a = seg.a();
+    IntPoint b = seg.b();
+    int[] u = MeanderGeometry.direction(a, b);
+    double unit = MeanderGeometry.unit(u);
+    long total = MeanderGeometry.steps(a, b);
+    long w = Math.max(1, Math.round(p.gap() / unit));
+    long margin = (long) Math.ceil(endMargin(t, p) / unit);
+    double hMaxBoard = seg.coupled() && !full ? coupledHeight(t, partner, p) : p.hMax();
+    long hMin = Math.max(1, (long) Math.ceil(p.hMin() / unit));
+    long hMax = Math.max(hMin, (long) Math.floor(hMaxBoard / unit));
+    long hNeed = MeanderGeometry.heightFor(deficit, w, hMin, hMax, unit);
+    List<Long> heights = new ArrayList<>();
+    for (double f : new double[] {1, 0.75, 0.55, 0.4, 0.3, 0.2}) {
+      long h = Math.max(hMin, Math.round(hNeed * f));
+      if (!heights.contains(h)) {
+        heights.add(h);
+      }
+    }
+    // sides: the one away from the partner first; next to the partner only that one
+    int[][] normals = MeanderGeometry.normals(u);
+    long mid = total / 2;
+    double d0 =
+        partnerDistance(
+            MeanderGeometry.at(a, u, normals[0], mid, hNeed).toFloat(), t.getLayer(), partner);
+    double d1 =
+        partnerDistance(
+            MeanderGeometry.at(a, u, normals[1], mid, hNeed).toFloat(), t.getLayer(), partner);
+    if (d1 > d0) {
+      normals = new int[][] {normals[1], normals[0]};
+    }
+    if (seg.coupled()) {
+      normals = new int[][] {normals[0]};
+    }
+    // where along the segment: nearest to the source first, else from the middle
+    double at = total / 2.0;
+    if (source != null) {
+      FloatPoint fa = a.toFloat();
+      FloatPoint fb = b.toFloat();
+      double dx = fb.x - fa.x;
+      double dy = fb.y - fa.y;
+      double par = ((source.x - fa.x) * dx + (source.y - fa.y) * dy) / (dx * dx + dy * dy);
+      at = Math.max(0, Math.min(1, par)) * total;
+    }
+    double selfMin =
+        2.0 * t.getHalfWidth()
+            + board.rules.clearanceMatrix.getValue(
+                t.clearanceClassIndex(), t.clearanceClassIndex(), t.getLayer(), false);
+    Point[] corners = t.polyline().corners();
+    long selfSteps = (long) Math.ceil(selfMin / unit);
+    for (long h : heights) {
+      long c = MeanderGeometry.chamfer(w, h);
+      double added = MeanderGeometry.addedLength(h, c, unit);
+      if (added >= 2 * deficit && h > hMin) {
+        continue; // would leave a larger difference the other way
+      }
+      long span = MeanderGeometry.span(w, c);
+      // legs of neighbouring bumps the meander spacing apart, as within a bump
+      long between = Math.max(w - 2 * c, selfSteps);
+      long room = total - 2 * margin;
+      if (room < span) {
+        continue;
+      }
+      long fit = (room - span) / (span + between) + 1;
+      long need = Math.max(1, (long) Math.floor(deficit / added));
+      long most = Math.min(fit, need);
+      List<Long> counts = new ArrayList<>();
+      for (long n : new long[] {most, (most + 1) / 2, 1}) {
+        if (!counts.contains(n)) {
+          counts.add(n);
+        }
+      }
+      for (long n : counts) {
+        long block = MeanderGeometry.runSpan(n, span, between);
+        long lo = margin;
+        long hi = total - margin - block;
+        if (hi < lo) {
+          continue;
+        }
+        List<Long> starts = starts(Math.round(at - block / 2.0), lo, hi, Math.max(1, w / 2), 16);
+        for (int[] nv : normals) {
+          for (long s : starts) {
+            List<IntPoint> run = MeanderGeometry.run(a, u, nv, s, n, w, h, c, between);
+            if (!clearOfOwnNet(run, t, seg.index(), own, selfMin)) {
+              continue;
+            }
+            Polyline poly = new Polyline(MeanderGeometry.splice(corners, seg.index(), run));
+            if (board.checkPolylineTrace(
+                poly, t.getLayer(), t.getHalfWidth(), t.netNumbers, t.clearanceClassIndex())) {
+              double before = t.getLength();
+              t.change(poly);
+              FloatPoint middle = MeanderGeometry.at(a, u, nv, s + block / 2, 0).toFloat();
+              return new Placed(
+                  t.getLength() - before,
+                  source != null ? middle.distance(source) : -1,
+                  seg.coupled(),
+                  (int) n);
+            }
+          }
+        }
+      }
     }
     return null;
   }
 
-  private static double tryBumps(
-      RoutingBoard board,
-      PolylineTrace trace,
-      int index,
-      double deficit,
-      double hMin,
-      double hMax,
-      double gap) {
-    Point[] c = trace.polyline().corners();
-    IntPoint a = (IntPoint) c[index];
-    IntPoint b = (IntPoint) c[index + 1];
-    int[] u = direction(a, b);
-    boolean diagonal = u[0] != 0 && u[1] != 0;
-    double unit = diagonal ? Math.sqrt(2) : 1; // length of one step (u)
-    double segLen = Math.hypot(b.x - a.x, b.y - a.y);
-    double margin = Math.max(gap, 4.0 * trace.getHalfWidth());
-    double usable = segLen - 2 * margin;
-    // n bumps of width `gap` with gaps `gap` between them take (2n - 1) * gap along the segment
-    int nMax = (int) Math.floor((usable / gap + 1) / 2);
-    if (nMax < 1) {
-      return 0;
-    }
-    // fewest bumps whose amplitude stays within hMax; amplitude at least hMin
-    int n = Math.max(1, Math.min(nMax, (int) Math.ceil(deficit / (2 * hMax))));
-    double h = Math.min(hMax, deficit / (2 * n));
-    if (h < hMin) {
-      if (deficit < 2 * hMin) {
-        h = hMin; // overshoot a little rather than leave a small skew
-        n = 1;
+  /** Up to {@code max} start positions in [lo, hi], from {@code centre} outwards. */
+  static List<Long> starts(long centre, long lo, long hi, long step, int max) {
+    List<Long> out = new ArrayList<>();
+    long c = Math.max(lo, Math.min(hi, centre));
+    out.add(c);
+    for (int k = 1; out.size() < max; k++) {
+      boolean any = false;
+      long down = c - k * step;
+      long up = c + k * step;
+      if (down >= lo) {
+        out.add(down);
+        any = true;
       }
-    }
-    int[][] normals = {{-u[1], u[0]}, {u[1], -u[0]}};
-    // smaller amplitudes are tried when the full one does not fit
-    for (double scale : new double[] {1.0, 0.75, 0.5, 0.35}) {
-      double hh = h * scale;
-      if (hh < hMin * 0.5) {
+      if (up <= hi && out.size() < max) {
+        out.add(up);
+        any = true;
+      }
+      if (!any) {
         break;
       }
-      for (int[] nv : normals) {
-        Point[] corners = bumpCorners(c, index, a, b, u, nv, unit, margin, gap, hh, n);
-        if (corners == null) {
+    }
+    return out;
+  }
+
+  /**
+   * Whether the bump keeps {@code minDist} from every segment of the net on its layer other than
+   * the one it is put on.
+   */
+  private static boolean clearOfOwnNet(
+      List<IntPoint> bump, PolylineTrace t, int index, List<PolylineTrace> own, double minDist) {
+    for (PolylineTrace q : own) {
+      if (q.getLayer() != t.getLayer()) {
+        continue;
+      }
+      Point[] c = q.polyline().corners();
+      for (int i = 0; i + 1 < c.length; i++) {
+        if (q == t && i == index) {
           continue;
         }
-        Polyline poly = new Polyline(corners);
-        if (board.checkPolylineTrace(
-            poly,
-            trace.getLayer(),
-            trace.getHalfWidth(),
-            trace.netNumbers,
-            trace.clearanceClassIndex())) {
-          double before = trace.getLength();
-          trace.change(poly);
-          return trace.getLength() - before;
+        FloatPoint q1 = c[i].toFloat();
+        FloatPoint q2 = c[i + 1].toFloat();
+        for (int k = 0; k + 1 < bump.size(); k++) {
+          if (MeanderGeometry.segmentDistance(
+                  bump.get(k).toFloat(), bump.get(k + 1).toFloat(), q1, q2)
+              < minDist) {
+            return false;
+          }
         }
       }
     }
-    return 0;
-  }
-
-  private static Point[] bumpCorners(
-      Point[] c,
-      int index,
-      IntPoint a,
-      IntPoint b,
-      int[] u,
-      int[] nv,
-      double unit,
-      double margin,
-      double gap,
-      double h,
-      int n) {
-    long stepGap = Math.round(gap / unit);
-    long stepH = Math.round(h / unit);
-    long stepMargin = Math.round(margin / unit);
-    if (stepGap < 1 || stepH < 1) {
-      return null;
-    }
-    List<Point> out = new ArrayList<>();
-    for (int i = 0; i <= index; i++) {
-      out.add(c[i]);
-    }
-    long along = stepMargin;
-    for (int k = 0; k < n; k++) {
-      out.add(at(a, u, nv, along, 0));
-      out.add(at(a, u, nv, along, stepH));
-      out.add(at(a, u, nv, along + stepGap, stepH));
-      out.add(at(a, u, nv, along + stepGap, 0));
-      along += 2 * stepGap;
-    }
-    // the last bump must end before b, with the margin left
-    long total = Math.max(Math.abs((long) b.x - a.x), Math.abs((long) b.y - a.y));
-    if (along - stepGap > total - stepMargin) {
-      return null;
-    }
-    for (int i = index + 1; i < c.length; i++) {
-      out.add(c[i]);
-    }
-    return out.toArray(new Point[0]);
-  }
-
-  private static IntPoint at(IntPoint a, int[] u, int[] nv, long along, long out) {
-    return new IntPoint(
-        (int) (a.x + u[0] * along + nv[0] * out), (int) (a.y + u[1] * along + nv[1] * out));
+    return true;
   }
 }
