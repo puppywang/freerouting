@@ -66,10 +66,10 @@ final class MeanderGeometry {
     return new int[][] {{-u[1], u[0]}, {u[1], -u[0]}};
   }
 
-  /** Chamfer in steps for a bump of top width w and height h: a quarter of the smaller one. */
+  /** Chamfer in steps for a bump of top width w and height h: a sixth of the smaller one. */
   static long chamfer(long w, long h) {
     long m = Math.min(w, h);
-    return m >= 4 ? m / 4 : 0;
+    return m >= 6 ? m / 6 : 0;
   }
 
   /** Steps of the segment a bump takes. */
