@@ -1128,6 +1128,21 @@
       "type": "app.freerouting.settings.AutorouterSettings",
       "fields": [
         {
+          "name": "pairs"
+        },
+        {
+          "name": "pairCorridorCost"
+        },
+        {
+          "name": "pairCorridorRadius"
+        },
+        {
+          "name": "pairCouplePull"
+        },
+        {
+          "name": "pairSkewTargetMm"
+        },
+        {
           "name": "algorithm"
         },
         {
