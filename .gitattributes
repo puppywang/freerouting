@@ -16,6 +16,7 @@
 
 # Windows batch files use CRLF
 *.bat       text eol=crlf
+*.cmd       text eol=crlf
 
 # Default behaviour for everything else
 *           text=auto eol=lf
