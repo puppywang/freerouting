@@ -22,7 +22,7 @@ import java.util.List;
  * connection changes. Every candidate is checked with the board's clearance check before it
  * replaces the trace.
  *
- * <p>Off unless {@code autorouter.pair_couple_pull} is true.
+ * <p>Runs on the pairs {@link PairRules} marks for pulling (off by default).
  */
 final class PairCoupler {
 
@@ -32,11 +32,12 @@ final class PairCoupler {
   private record Seg(IntPoint a, IntPoint b, int[] u, long steps) {}
 
   static String apply(RoutingBoard board, RouterSettings settings) {
-    if (settings.autorouter == null || !Boolean.TRUE.equals(settings.autorouter.pairCouplePull)) {
-      return null;
-    }
     StringBuilder log = new StringBuilder();
-    for (int[] pair : PairLengthMatcher.pairs(board, settings)) {
+    for (PairRules.PairRule rule : PairRules.resolve(board, settings)) {
+      if (!rule.pull()) {
+        continue;
+      }
+      int[] pair = {rule.a(), rule.b()};
       int moves = 0;
       for (int guard = 0; guard < 200; guard++) {
         boolean moved = pullOnce(board, pair[1], pair[0]) || pullOnce(board, pair[0], pair[1]);

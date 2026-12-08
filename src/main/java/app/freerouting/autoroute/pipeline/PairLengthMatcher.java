@@ -1,6 +1,5 @@
 package app.freerouting.autoroute.pipeline;
 
-import app.freerouting.autoroute.maze.PairCorridor;
 import app.freerouting.board.facade.RoutingBoard;
 import app.freerouting.board.model.items.Item;
 import app.freerouting.board.model.structure.Unit;
@@ -8,13 +7,10 @@ import app.freerouting.board.trace.PolylineTrace;
 import app.freerouting.geometry.planar.IntPoint;
 import app.freerouting.geometry.planar.Point;
 import app.freerouting.geometry.planar.Polyline;
-import app.freerouting.rules.DifferentialPair;
 import app.freerouting.settings.RouterSettings;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * free-router fork: length matching of differential pairs, approach (c) "meander insertion".
@@ -25,7 +21,7 @@ import java.util.Set;
  * RoutingBoard#checkPolylineTrace}) before it replaces the trace, so the result is DRC clean by
  * construction. Bump amplitude, width and gap come from the meander_* router settings.
  *
- * <p>Off unless {@code pair_skew_target_mm > 0}.
+ * <p>Runs on the pairs {@link PairRules} gives a skew target (off by default).
  */
 final class PairLengthMatcher {
 
@@ -33,18 +29,19 @@ final class PairLengthMatcher {
 
   /** Returns a log line, or null when nothing was done. */
   static String apply(RoutingBoard board, RouterSettings settings) {
-    if (settings.autorouter == null
-        || settings.autorouter.pairSkewTargetMm == null
-        || settings.autorouter.pairSkewTargetMm <= 0) {
+    List<PairRules.PairRule> rules =
+        PairRules.resolve(board, settings).stream().filter(PairRules.PairRule::match).toList();
+    if (rules.isEmpty()) {
       return null;
     }
     double perMm = board.communication.physicalToBoard(1.0, Unit.MM);
-    double target = settings.autorouter.pairSkewTargetMm * perMm;
     double hMin = mm(settings.meanderMinAmplitudeMm, 0.2) * perMm;
     double hMax = mm(settings.meanderMaxAmplitudeMm, 1.0) * perMm;
     double gap = mm(settings.meanderSpacingMm, 0.6) * perMm;
     StringBuilder log = new StringBuilder();
-    for (int[] pair : pairs(board, settings)) {
+    for (PairRules.PairRule rule : rules) {
+      int[] pair = {rule.a(), rule.b()};
+      double target = rule.skewTarget();
       double lp = netLength(board, pair[0]);
       double ln = netLength(board, pair[1]);
       if (lp <= 0 || ln <= 0 || Math.abs(lp - ln) <= target) {
@@ -80,30 +77,6 @@ final class PairLengthMatcher {
 
   private static double mm(Double v, double dflt) {
     return v != null && v > 0 ? v : dflt;
-  }
-
-  /** Explicit and detected pairs as {P net, N net}, each once. */
-  static List<int[]> pairs(RoutingBoard board, RouterSettings settings) {
-    Set<String> seen = new LinkedHashSet<>();
-    List<int[]> out = new ArrayList<>();
-    for (int netNo = 1; netNo <= board.rules.nets.maxNetNumber(); netNo++) {
-      int partner = PairCorridor.partnerNet(board, settings, netNo);
-      if (partner > 0) {
-        int a = Math.min(netNo, partner);
-        int b = Math.max(netNo, partner);
-        if (seen.add(a + "/" + b)) {
-          out.add(new int[] {a, b});
-        }
-      }
-    }
-    for (DifferentialPair p : board.rules.differentialPairs.all()) {
-      int a = Math.min(p.positiveNet().netNumber, p.negativeNet().netNumber);
-      int b = Math.max(p.positiveNet().netNumber, p.negativeNet().netNumber);
-      if (seen.add(a + "/" + b)) {
-        out.add(new int[] {a, b});
-      }
-    }
-    return out;
   }
 
   static double netLength(RoutingBoard board, int netNo) {
