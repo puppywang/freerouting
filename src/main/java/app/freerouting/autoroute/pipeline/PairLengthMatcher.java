@@ -258,7 +258,7 @@ final class PairLengthMatcher {
       double c = Math.min(p.gap(), h) / 4;
       double span = p.gap() + 2 * c;
       double between = p.gap() - 2 * c;
-      double margin = Math.max(p.gap(), 4.0 * t.getHalfWidth());
+      double margin = endMargin(t, p);
       double usable = Math.hypot(s.b().x - s.a().x, s.b().y - s.a().y) - 2 * margin;
       if (usable >= span) {
         int n = (int) Math.floor((usable + between) / (span + between));
@@ -266,6 +266,19 @@ final class PairLengthMatcher {
       }
     }
     return cap;
+  }
+
+  /**
+   * Straight length kept at each end of a segment before a bump starts: half the meander spacing,
+   * at least the net's own clearance. A bump never starts right at a corner (no sharp angles);
+   * whether it comes too close to the neighbouring segments is checked on its corners.
+   */
+  private static double endMargin(PolylineTrace t, Params p) {
+    double own =
+        2.0 * t.getHalfWidth()
+            + t.board.rules.clearanceMatrix.getValue(
+                t.clearanceClassIndex(), t.clearanceClassIndex(), t.getLayer(), false);
+    return Math.max(p.gap() / 2, own);
   }
 
   /** Height cap of a bump next to the partner: one pair pitch, at least the minimum amplitude. */
@@ -296,7 +309,7 @@ final class PairLengthMatcher {
             && c[i + 1] instanceof IntPoint b
             && MeanderGeometry.direction(a, b) != null) {
           double len = Math.hypot((double) b.x - a.x, (double) b.y - a.y);
-          if (len < 2 * Math.max(p.gap(), 4.0 * t.getHalfWidth()) + p.gap()) {
+          if (len < 2 * endMargin(t, p) + p.gap()) {
             continue; // too short for any bump
           }
           double rank =
@@ -357,7 +370,7 @@ final class PairLengthMatcher {
     double unit = MeanderGeometry.unit(u);
     long total = MeanderGeometry.steps(a, b);
     long w = Math.max(1, Math.round(p.gap() / unit));
-    long margin = (long) Math.ceil(Math.max(p.gap(), 4.0 * t.getHalfWidth()) / unit);
+    long margin = (long) Math.ceil(endMargin(t, p) / unit);
     double hMaxBoard = seg.coupled() && !full ? coupledHeight(t, partner, p) : p.hMax();
     long hMin = Math.max(1, (long) Math.ceil(p.hMin() / unit));
     long hMax = Math.max(hMin, (long) Math.floor(hMaxBoard / unit));
