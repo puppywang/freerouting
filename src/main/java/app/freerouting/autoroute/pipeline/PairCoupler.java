@@ -30,8 +30,9 @@ import java.util.List;
  *
  * Each of these is tried on either leg, and on both legs half way each. Candidates are tried for
  * the closest gap first (pitch, then 1.5 and 2 pitches); of the ones that pass the board's
- * clearance check the one adding the least length and skew wins. End points of traces never move,
- * so no connection changes.
+ * clearance check the one adding the least length and skew wins. No move may make the pair's length
+ * difference larger (hard limit, {@link #SKEW_TOLERANCE_MM}). End points of traces never move, so
+ * no connection changes.
  *
  * <p>Runs on the pairs {@link PairRules} marks for pulling (off by default).
  */
@@ -50,6 +51,13 @@ final class PairCoupler {
 
   /** Weight of a skew increase against length added, when choosing between candidates. */
   static final double SKEW_WEIGHT = 4;
+
+  /**
+   * Hard limit: no move may make the length difference of the pair larger than this (mm), neither
+   * against the skew before the move nor against the skew before the pass. Pulling is not length
+   * matching; it must not undo it either.
+   */
+  static final double SKEW_TOLERANCE_MM = 0.01;
 
   /**
    * A straight orthogonal or diagonal segment with integer end points: a + t u, 0 <= t <= steps.
@@ -81,9 +89,10 @@ final class PairCoupler {
           Math.abs(
               PairLengthMatcher.netLength(board, rule.a())
                   - PairLengthMatcher.netLength(board, rule.b()));
+      double tol = board.communication.physicalToBoard(SKEW_TOLERANCE_MM, Unit.MM);
       int moves = 0;
       for (int guard = 0; guard < 400; guard++) {
-        if (!pullOnce(board, rule)) {
+        if (!pullOnce(board, rule, before + tol, tol)) {
           break;
         }
         moves++;
@@ -153,12 +162,17 @@ final class PairCoupler {
     return new long[] {o0, o1};
   }
 
-  /** Moves one segment pair of the rule's legs closer; true if something moved. */
-  private static boolean pullOnce(RoutingBoard board, PairRules.PairRule rule) {
+  /**
+   * Moves one segment pair of the rule's legs closer; true if something moved. The skew afterwards
+   * stays within {@code skewCap} and within the current skew plus {@code tol}.
+   */
+  private static boolean pullOnce(
+      RoutingBoard board, PairRules.PairRule rule, double skewCap, double tol) {
     int[] nets = {rule.b(), rule.a()};
     double[] len = {
       PairLengthMatcher.netLength(board, nets[0]), PairLengthMatcher.netLength(board, nets[1])
     };
+    double cap = Math.min(skewCap, Math.abs(len[0] - len[1]) + tol);
     for (int x = 0; x < 2; x++) {
       int y = 1 - x;
       List<PolylineTrace> ys = traces(board, nets[y]);
@@ -190,11 +204,25 @@ final class PairCoupler {
                 continue;
               }
               Candidate best =
-                  choose(board, tx, cx, i, m, ty, cy, j, s, gap, pitch, len[x], len[y]);
+                  choose(board, tx, cx, i, m, ty, cy, j, s, gap, pitch, len[x], len[y], cap);
               if (best != null) {
+                Polyline old1 = best.t1().polyline();
+                Polyline old2 = best.t2() != null ? best.t2().polyline() : null;
                 change(best.t1(), best.c1());
                 if (best.t2() != null) {
                   change(best.t2(), best.c2());
+                }
+                // the prediction should hold; if the board measures otherwise, undo and stop
+                double skew =
+                    Math.abs(
+                        PairLengthMatcher.netLength(board, nets[0])
+                            - PairLengthMatcher.netLength(board, nets[1]));
+                if (skew > cap) {
+                  best.t1().change(old1);
+                  if (old2 != null) {
+                    best.t2().change(old2);
+                  }
+                  return false;
                 }
                 return true;
               }
@@ -217,7 +245,8 @@ final class PairCoupler {
 
   /**
    * Best candidate for bringing segment m of tx (corners cx, index i) and segment s of ty (corners
-   * cy, index j) together, or null if none passes the clearance check.
+   * cy, index j) together, or null if none passes the clearance check and keeps the skew within
+   * {@code cap}.
    */
   private static Candidate choose(
       RoutingBoard board,
@@ -232,7 +261,8 @@ final class PairCoupler {
       double gap,
       double pitch,
       double lenX,
-      double lenY) {
+      double lenY,
+      double cap) {
     boolean moveX = !tx.isUserFixed();
     boolean moveY = !ty.isUserFixed();
     int sideX = offset(m, s) > 0 ? 1 : -1; // tx moves this way along m's normal
@@ -246,21 +276,22 @@ final class PairCoupler {
         continue;
       }
       Candidate best = null;
+      long minSteps = (long) Math.ceil(3 * pitch / m.unit());
       if (moveX) {
-        for (Point[] c : moves(cx, i, m, s, sideX, k)) {
-          best = better(best, single(board, tx, c, oldX, lenX, lenY, skew0));
+        for (Point[] c : moves(cx, i, m, s, sideX, k, minSteps)) {
+          best = better(best, single(board, tx, c, oldX, lenX, lenY, skew0, cap));
         }
       }
       if (moveY) {
-        for (Point[] c : moves(cy, j, s, m, sideY, k)) {
-          best = better(best, single(board, ty, c, oldY, lenY, lenX, skew0));
+        for (Point[] c : moves(cy, j, s, m, sideY, k, minSteps)) {
+          best = better(best, single(board, ty, c, oldY, lenY, lenX, skew0, cap));
         }
       }
       if (moveX && moveY && k >= 2) {
         List<Point[]> hy = moves(cy, j, s, m, sideY, k - k / 2);
         for (Point[] a : moves(cx, i, m, s, sideX, k / 2)) {
           for (Point[] b : hy) {
-            best = better(best, both(board, tx, a, ty, b, oldX, oldY, lenX, lenY, skew0));
+            best = better(best, both(board, tx, a, ty, b, oldX, oldY, lenX, lenY, skew0, cap));
           }
         }
       }
@@ -273,15 +304,55 @@ final class PairCoupler {
 
   /** Shifted and jogged versions of segment i (m) of c, k steps towards s. */
   static List<Point[]> moves(Point[] c, int i, Seg m, Seg s, int side, long k) {
+    return moves(c, i, m, s, side, k, Long.MAX_VALUE);
+  }
+
+  /**
+   * Shifted and jogged versions of segment i (m) of c, k steps towards s. With {@code minSteps}
+   * set, jogs are also tried on parts of the overlap at least that long (see {@link #windows}), so
+   * that a leg can come close where there is room even if something is in the way elsewhere along
+   * the overlap; otherwise only on the whole overlap.
+   */
+  static List<Point[]> moves(Point[] c, int i, Seg m, Seg s, int side, long k, long minSteps) {
     List<Point[]> out = new ArrayList<>(2);
     Point[] shifted = shifted(c, i, m, side, k);
     if (shifted != null) {
       out.add(shifted);
     }
     long[] o = overlap(m, s);
-    Point[] jogged = jogged(c, i, m, o[0], o[1], side, k);
-    if (jogged != null) {
-      out.add(jogged);
+    List<long[]> parts = minSteps == Long.MAX_VALUE ? List.of(o) : windows(o[0], o[1], minSteps);
+    for (long[] w : parts) {
+      Point[] jogged = jogged(c, i, m, w[0], w[1], side, k);
+      if (jogged != null) {
+        out.add(jogged);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The overlap [o0, o1] and parts of it, whole overlap first: without the first or last quarter,
+   * the first or second half, the middle half. Parts shorter than {@code minSteps} are left out.
+   */
+  static List<long[]> windows(long o0, long o1, long minSteps) {
+    long len = o1 - o0;
+    long h = len / 2;
+    long q = len / 4;
+    long[][] all = {
+      {o0, o1}, {o0 + q, o1}, {o0, o1 - q}, {o0, o0 + h}, {o0 + h, o1}, {o0 + q, o1 - q}
+    };
+    List<long[]> out = new ArrayList<>();
+    for (long[] w : all) {
+      if (w[1] - w[0] < minSteps) {
+        continue;
+      }
+      boolean seen = false;
+      for (long[] v : out) {
+        seen |= v[0] == w[0] && v[1] == w[1];
+      }
+      if (!seen) {
+        out.add(w);
+      }
     }
     return out;
   }
@@ -300,12 +371,13 @@ final class PairCoupler {
       double oldLen,
       double lenSelf,
       double lenOther,
-      double skew0) {
-    if (!check(board, t, c)) {
-      return null;
-    }
+      double skew0,
+      double cap) {
     double added = length(c) - oldLen;
     double skew = Math.abs(lenSelf + added - lenOther);
+    if (skew > cap || !check(board, t, c)) {
+      return null;
+    }
     return new Candidate(t, c, null, null, cost(added, skew, skew0));
   }
 
@@ -319,8 +391,12 @@ final class PairCoupler {
       double oldY,
       double lenX,
       double lenY,
-      double skew0) {
-    if (!check(board, tx, cx)) {
+      double skew0,
+      double cap) {
+    double addX = length(cx) - oldX;
+    double addY = length(cy) - oldY;
+    double skew = Math.abs(lenX + addX - lenY - addY);
+    if (skew > cap || !check(board, tx, cx)) {
       return null;
     }
     // the second leg is checked against the first one in its new place
@@ -331,9 +407,6 @@ final class PairCoupler {
     if (!ok) {
       return null;
     }
-    double addX = length(cx) - oldX;
-    double addY = length(cy) - oldY;
-    double skew = Math.abs(lenX + addX - lenY - addY);
     return new Candidate(tx, cx, ty, cy, cost(addX + addY, skew, skew0));
   }
 

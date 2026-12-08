@@ -166,6 +166,30 @@ class PairCouplerTest {
   }
 
   @Test
+  void windowsStartWithTheWholeOverlapAndKeepLongParts() {
+    java.util.List<long[]> w = PairCoupler.windows(0, 400, 150);
+    assertArrayEquals(new long[] {0, 400}, w.get(0));
+    // quarters trimmed (300 long), halves (200), middle half (200); all >= 150
+    assertEquals(6, w.size());
+    assertEquals(1, PairCoupler.windows(0, 400, 350).size());
+    assertEquals(0, PairCoupler.windows(0, 100, 150).size());
+  }
+
+  @Test
+  void jogOnPartOfTheOverlap() {
+    Point[] c = poly(0, 0, 1000, 0);
+    PairCoupler.Seg m = PairCoupler.seg(c[0], c[1]);
+    PairCoupler.Seg s = PairCoupler.seg(p(100, 80), p(900, 80));
+    // whole overlap, and parts of it: each a valid 45 degree polyline with the ends kept
+    java.util.List<Point[]> all = PairCoupler.moves(c, 0, m, s, 1, 40, 200);
+    assertTrue(all.size() > 1);
+    for (Point[] out : all) {
+      assertStraight45(out);
+      assertEndsKept(c, out);
+    }
+  }
+
+  @Test
   void costCountsAddedLengthAndSkewIncrease() {
     assertEquals(0.0, PairCoupler.cost(-5, 10, 10), 1e-9);
     assertEquals(3.0, PairCoupler.cost(3, 8, 10), 1e-9);
