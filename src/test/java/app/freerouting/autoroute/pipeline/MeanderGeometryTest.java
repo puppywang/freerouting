@@ -89,10 +89,31 @@ class MeanderGeometryTest {
   }
 
   @Test
-  void chamferIsAThirdOfTheSmallerSide() {
-    assertEquals(20, MeanderGeometry.chamfer(60, 90));
-    assertEquals(4, MeanderGeometry.chamfer(60, 12));
-    assertEquals(0, MeanderGeometry.chamfer(60, 2));
+  void chamferIsAQuarterOfTheSmallerSide() {
+    assertEquals(15, MeanderGeometry.chamfer(60, 90));
+    assertEquals(3, MeanderGeometry.chamfer(60, 12));
+    assertEquals(0, MeanderGeometry.chamfer(60, 3));
+  }
+
+  @Test
+  void runOfBumpsKeepsTheLegsTheSpacingApart() {
+    int[] u = {1, 0};
+    int[] nv = {0, 1};
+    long w = 60;
+    long c = 15;
+    long between = w - 2 * c;
+    List<IntPoint> r = MeanderGeometry.run(O, u, nv, 0, 3, w, 90, c, between);
+    assertFortyFiveDegreeTurns(r);
+    assertEquals(new IntPoint(0, 0), r.get(0));
+    assertEquals(
+        new IntPoint((int) MeanderGeometry.runSpan(3, MeanderGeometry.span(w, c), between), 0),
+        r.get(r.size() - 1));
+    // legs: x = 15 and 75 for the first bump, 135 and 195 for the second: all 60 apart
+    assertEquals(new IntPoint(75, 15), r.get(6));
+    assertEquals(new IntPoint(135, 15), r.get(9));
+    double straight = MeanderGeometry.runSpan(3, MeanderGeometry.span(w, c), between);
+    assertEquals(
+        3 * MeanderGeometry.addedLength(90, c, 1), MeanderGeometry.length(r) - straight, 1e-6);
   }
 
   @Test

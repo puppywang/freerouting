@@ -66,15 +66,31 @@ final class MeanderGeometry {
     return new int[][] {{-u[1], u[0]}, {u[1], -u[0]}};
   }
 
-  /** Chamfer in steps for a bump of top width w and height h: a third of the smaller one. */
+  /** Chamfer in steps for a bump of top width w and height h: a quarter of the smaller one. */
   static long chamfer(long w, long h) {
     long m = Math.min(w, h);
-    return m >= 3 ? m / 3 : 0;
+    return m >= 4 ? m / 4 : 0;
   }
 
   /** Steps of the segment a bump takes. */
   static long span(long w, long c) {
     return w + 2 * c;
+  }
+
+  /** Steps of the segment a run of n bumps takes, {@code between} steps between neighbours. */
+  static long runSpan(long n, long span, long between) {
+    return n * span + (n - 1) * between;
+  }
+
+  /** Corners of a run of n equal bumps starting s steps from a (see {@link #bump}). */
+  static List<IntPoint> run(
+      IntPoint a, int[] u, int[] nv, long s, long n, long w, long h, long c, long between) {
+    List<IntPoint> raw = new ArrayList<>();
+    long span = span(w, c);
+    for (long k = 0; k < n; k++) {
+      raw.addAll(bump(a, u, nv, s + k * (span + between), w, h, c));
+    }
+    return simplify(raw);
   }
 
   /** Board length a bump adds. */

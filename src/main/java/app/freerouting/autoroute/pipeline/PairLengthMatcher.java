@@ -27,9 +27,9 @@ import java.util.Set;
  *       bumps until the net is at least that long. Nets of a matched pair are left to the pair.
  * </ul>
  *
- * <p>Bumps are rectangles with 45 degree chamfered corners ({@link MeanderGeometry}), put in one at
- * a time, each sized to what is still missing, between the min and max meander amplitude. Where
- * they go:
+ * <p>Bumps are rectangles with 45 degree chamfered corners ({@link MeanderGeometry}), put in as
+ * runs of equal bumps on one segment, the legs of all bumps the meander spacing apart; height and
+ * number sized to what is still missing, between the min and max meander amplitude. Where they go:
  *
  * <ol>
  *   <li>Straight orthogonal or diagonal segments that do not run next to the partner leg, nearest
@@ -59,10 +59,10 @@ final class PairLengthMatcher {
       PolylineTrace trace, int index, IntPoint a, IntPoint b, boolean coupled, double rank) {}
 
   /**
-   * A bump put in: length added, distance of its middle from the source (-1 if none), whether it is
-   * on a segment next to the partner.
+   * A run of bumps put in: length added, distance of its middle from the source (-1 if none),
+   * whether it is on a segment next to the partner, number of bumps.
    */
-  private record Placed(double added, double fromSource, boolean coupled) {}
+  private record Placed(double added, double fromSource, boolean coupled, int bumps) {}
 
   /** Returns a log line, or null when nothing was done. */
   static String apply(RoutingBoard board, RouterSettings settings) {
@@ -121,9 +121,9 @@ final class PairLengthMatcher {
       if (placed == null) {
         break;
       }
-      bumps++;
-      coupledBumps += placed.coupled() ? 1 : 0;
-      fromSource += placed.fromSource();
+      bumps += placed.bumps();
+      coupledBumps += placed.coupled() ? placed.bumps() : 0;
+      fromSource += placed.fromSource() * placed.bumps();
       deficit = netLength(board, longNet) - netLength(board, shortNet);
     }
     double after = Math.abs(netLength(board, rule.a()) - netLength(board, rule.b()));
@@ -170,10 +170,11 @@ final class PairLengthMatcher {
     int bumps = 0;
     double len = before;
     for (int guard = 0; guard < 100 && len < min; guard++) {
-      if (placeOne(board, netNo, -1, min - len, null, p, true) == null) {
+      Placed placed = placeOne(board, netNo, -1, min - len, null, p, true);
+      if (placed == null) {
         break;
       }
-      bumps++;
+      bumps += placed.bumps();
       len = netLength(board, netNo);
     }
     log.append(log.isEmpty() ? "" : "; ")
@@ -254,12 +255,13 @@ final class PairLengthMatcher {
     for (Seg s : segments(traces(board, netNo), partner, null, p)) {
       PolylineTrace t = s.trace();
       double h = s.coupled() ? coupledHeight(t, partner, p) : p.hMax();
-      double c = Math.min(p.gap(), h) / 3;
+      double c = Math.min(p.gap(), h) / 4;
       double span = p.gap() + 2 * c;
+      double between = p.gap() - 2 * c;
       double margin = Math.max(p.gap(), 4.0 * t.getHalfWidth());
       double usable = Math.hypot(s.b().x - s.a().x, s.b().y - s.a().y) - 2 * margin;
       if (usable >= span) {
-        int n = (int) Math.floor((usable + margin) / (span + margin));
+        int n = (int) Math.floor((usable + between) / (span + between));
         cap += n * (2 * h - MeanderGeometry.CHAMFER_LOSS * c);
       }
     }
@@ -397,6 +399,7 @@ final class PairLengthMatcher {
             + board.rules.clearanceMatrix.getValue(
                 t.clearanceClassIndex(), t.clearanceClassIndex(), t.getLayer(), false);
     Point[] corners = t.polyline().corners();
+    long selfSteps = (long) Math.ceil(selfMin / unit);
     for (long h : heights) {
       long c = MeanderGeometry.chamfer(w, h);
       double added = MeanderGeometry.addedLength(h, c, unit);
@@ -404,28 +407,47 @@ final class PairLengthMatcher {
         continue; // would leave a larger difference the other way
       }
       long span = MeanderGeometry.span(w, c);
-      long lo = margin;
-      long hi = total - margin - span;
-      if (hi < lo) {
+      // legs of neighbouring bumps the meander spacing apart, as within a bump
+      long between = Math.max(w - 2 * c, selfSteps);
+      long room = total - 2 * margin;
+      if (room < span) {
         continue;
       }
-      List<Long> starts = starts(Math.round(at - span / 2.0), lo, hi, Math.max(1, w / 2), 16);
-      for (int[] nv : normals) {
-        for (long s : starts) {
-          List<IntPoint> bump = MeanderGeometry.bump(a, u, nv, s, w, h, c);
-          if (!clearOfOwnNet(bump, t, seg.index(), own, selfMin)) {
-            continue;
-          }
-          Polyline poly = new Polyline(MeanderGeometry.splice(corners, seg.index(), bump));
-          if (board.checkPolylineTrace(
-              poly, t.getLayer(), t.getHalfWidth(), t.netNumbers, t.clearanceClassIndex())) {
-            double before = t.getLength();
-            t.change(poly);
-            FloatPoint middle = MeanderGeometry.at(a, u, nv, s + span / 2, 0).toFloat();
-            return new Placed(
-                t.getLength() - before,
-                source != null ? middle.distance(source) : -1,
-                seg.coupled());
+      long fit = (room - span) / (span + between) + 1;
+      long need = Math.max(1, (long) Math.floor(deficit / added));
+      long most = Math.min(fit, need);
+      List<Long> counts = new ArrayList<>();
+      for (long n : new long[] {most, (most + 1) / 2, 1}) {
+        if (!counts.contains(n)) {
+          counts.add(n);
+        }
+      }
+      for (long n : counts) {
+        long block = MeanderGeometry.runSpan(n, span, between);
+        long lo = margin;
+        long hi = total - margin - block;
+        if (hi < lo) {
+          continue;
+        }
+        List<Long> starts = starts(Math.round(at - block / 2.0), lo, hi, Math.max(1, w / 2), 16);
+        for (int[] nv : normals) {
+          for (long s : starts) {
+            List<IntPoint> run = MeanderGeometry.run(a, u, nv, s, n, w, h, c, between);
+            if (!clearOfOwnNet(run, t, seg.index(), own, selfMin)) {
+              continue;
+            }
+            Polyline poly = new Polyline(MeanderGeometry.splice(corners, seg.index(), run));
+            if (board.checkPolylineTrace(
+                poly, t.getLayer(), t.getHalfWidth(), t.netNumbers, t.clearanceClassIndex())) {
+              double before = t.getLength();
+              t.change(poly);
+              FloatPoint middle = MeanderGeometry.at(a, u, nv, s + block / 2, 0).toFloat();
+              return new Placed(
+                  t.getLength() - before,
+                  source != null ? middle.distance(source) : -1,
+                  seg.coupled(),
+                  (int) n);
+            }
           }
         }
       }
