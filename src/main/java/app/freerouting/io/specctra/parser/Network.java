@@ -1438,6 +1438,7 @@ public class Network extends ScopeKeyword {
     Collection<NetClass.ClassClass> classClassList = new LinkedList<>();
     Collection<ViaInfo> viaInfos = new LinkedList<>();
     Collection<Collection<String>> viaRules = new LinkedList<>();
+    Collection<DiffPairScope> diffPairs = new LinkedList<>();
     Object nextToken = null;
     for (; ; ) {
       Object prevToken = nextToken;
@@ -1493,6 +1494,12 @@ public class Network extends ScopeKeyword {
             return false;
           }
           classClassList.add(currentClassClass);
+        } else if (DiffPairScope.KEYWORD.equals(nextToken)) {
+          // free-router fork: (pair <name> (nets P N) (gap v) (max_skew v))
+          DiffPairScope pair = DiffPairScope.read(scopeParameter.scanner);
+          if (pair != null) {
+            diffPairs.add(pair);
+          }
         } else {
           skipScope(scopeParameter.scanner);
         }
@@ -1549,6 +1556,10 @@ public class Network extends ScopeKeyword {
     insertViaRules(viaRules, scopeParameter.boardHandling.getRoutingBoard());
     insertNetClasses(classes, scopeParameter);
     insertClassPairs(classClassList, scopeParameter);
+    DiffPairScope.insert(
+        diffPairs,
+        scopeParameter.boardHandling.getRoutingBoard(),
+        scopeParameter.coordinateTransform);
     insertComponents(scopeParameter);
     insertLogicalParts(scopeParameter);
     // The outline was cut before the net classes existed; a narrower class needs finer slices.
