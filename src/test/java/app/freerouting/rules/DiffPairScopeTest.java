@@ -1,4 +1,4 @@
-package app.freerouting.io.specctra.parser;
+package app.freerouting.rules;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -10,13 +10,15 @@ import app.freerouting.board.model.structure.Unit;
 import app.freerouting.board.state.BoardObserverAdaptor;
 import app.freerouting.core.RoutingJob;
 import app.freerouting.management.HeadlessBoardManager;
-import app.freerouting.rules.DifferentialPair;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
-/** free-router fork: (pair ...) in the network scope of a DSN file. */
+/**
+ * free-router fork: (pair ...) in the network scope of a DSN file. Lives outside io.specctra
+ * because it loads boards through the management package, which io.specctra must not depend on.
+ */
 class DiffPairScopeTest {
 
   private static final String DSN_HEAD =
