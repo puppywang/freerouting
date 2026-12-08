@@ -234,6 +234,24 @@ public class AutorouterSettings implements Serializable, Cloneable {
   @Schema(description = "free-router fork: meander the shorter pair leg to this skew (0 = off)")
   public Double pairSkewTargetMm;
 
+  /**
+   * free-router fork: when the chamfered bumps of length matching fit nowhere, try bumps with plain
+   * 90 degree corners as a last resort. Null or true = on; false leaves the rest of the difference.
+   */
+  @SerializedName("meander_plain_rectangles")
+  @Schema(description = "free-router fork: plain-rectangle meander fallback (default on)")
+  public Boolean meanderPlainRectangles;
+
+  /**
+   * free-router fork: put a pair's bumps only within this many mm of where its length difference
+   * comes from; what cannot be made up there is left (and logged). Null or 0 = off: nearest first,
+   * then anywhere.
+   */
+  @SerializedName("pair_skew_source_window_mm")
+  @Schema(
+      description = "free-router fork: meander pairs only this close to the skew source (0 = off)")
+  public Double pairSkewSourceWindowMm;
+
   @Override
   public AutorouterSettings clone() {
     try {

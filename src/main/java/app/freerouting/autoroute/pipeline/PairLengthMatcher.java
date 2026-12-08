@@ -10,6 +10,7 @@ import app.freerouting.geometry.planar.IntPoint;
 import app.freerouting.geometry.planar.Point;
 import app.freerouting.geometry.planar.Polyline;
 import app.freerouting.rules.Net;
+import app.freerouting.settings.AutorouterSettings;
 import app.freerouting.settings.RouterSettings;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -43,7 +44,9 @@ import java.util.Set;
  *       it only. If bumps of at most one pair pitch can make up the difference (estimated from the
  *       room on the segments before the first bump), they stay that low: the pair opens up by at
  *       most one pitch, so it still counts as running together. Otherwise they get the full height:
- *       fewer bumps for the same length, so the least length runs apart.
+ *       fewer bumps for the same length, so the least length runs apart. If the low ones run out
+ *       before the difference is made up (the estimate is only from the room before any bump), the
+ *       rest goes in at full height.
  * </ol>
  *
  * Meandering both legs of a coupled stretch together would keep them together but does not change
@@ -51,7 +54,12 @@ import java.util.Set;
  * turns at its top the other one, so both gain the same length.
  *
  * <p>If no chamfered bump fits anywhere, plain rectangles are tried as a last resort (they take a
- * little less room and add a little more); the log counts them.
+ * little less room and add a little more); the log counts them. {@code
+ * autorouter.meander_plain_rectangles=false} turns this off.
+ *
+ * <p>{@code autorouter.pair_skew_source_window_mm}: a pair's bumps only go where the middle of the
+ * run is within that distance of the skew source (when one is found); what does not fit there is
+ * left, and the log says so.
  *
  * <p>Every candidate is checked against the other segments of its own net on the layer (at least
  * the net's own clearance; the pieces leaving and joining the segment are not checked against the
@@ -63,8 +71,12 @@ final class PairLengthMatcher {
 
   private PairLengthMatcher() {}
 
-  /** Meander parameters in board units. */
-  private record Params(double hMin, double hMax, double gap, double perMm) {}
+  /**
+   * Meander parameters in board units; {@code plainOk}: plain rectangles as a last resort; {@code
+   * window}: pair bumps only this close to the skew source, 0 = anywhere.
+   */
+  private record Params(
+      double hMin, double hMax, double gap, double perMm, boolean plainOk, double window) {}
 
   /** A segment that may take a bump; rank: lower first. */
   private record Seg(
@@ -79,12 +91,17 @@ final class PairLengthMatcher {
   /** Returns a log line, or null when nothing was done. */
   static String apply(RoutingBoard board, RouterSettings settings) {
     double perMm = board.communication.physicalToBoard(1.0, Unit.MM);
+    AutorouterSettings ar = settings.autorouter;
     Params p =
         new Params(
             mm(settings.meanderMinAmplitudeMm, 0.2) * perMm,
             mm(settings.meanderMaxAmplitudeMm, 1.0) * perMm,
             mm(settings.meanderSpacingMm, 0.6) * perMm,
-            perMm);
+            perMm,
+            ar == null || !Boolean.FALSE.equals(ar.meanderPlainRectangles),
+            ar != null && ar.pairSkewSourceWindowMm != null && ar.pairSkewSourceWindowMm > 0
+                ? ar.pairSkewSourceWindowMm * perMm
+                : 0);
     StringBuilder log = new StringBuilder();
     Set<Integer> pairNets = new HashSet<>();
     for (PairRules.PairRule rule : PairRules.resolve(board, settings)) {
@@ -123,23 +140,33 @@ final class PairLengthMatcher {
     FloatPoint at = src != null ? src.at() : null;
     // next to the partner: small bumps keep the pair coupled; if they cannot make up the
     // difference, full ones (fewest bumps, so the least length runs apart)
-    boolean full = smallBumpCapacity(board, shortNet, longNet, p) < before - target;
+    boolean full = smallBumpCapacity(board, shortNet, longNet, at, p) < before - target;
     double deficit = before;
     int bumps = 0;
     int coupledBumps = 0;
     int plain = 0;
+    boolean raised = false;
     double fromSource = 0;
     // once over the target, match as closely as the bumps allow
     double goal = 0.05 * p.perMm();
     for (int guard = 0; guard < 100 && deficit > goal; guard++) {
       Placed placed = placeOne(board, shortNet, longNet, deficit, at, p, full, false);
-      if (placed == null) {
+      if (placed == null && !full) {
+        // the estimate said bumps of one pitch next to the partner would do, but they ran out:
+        // full height for the rest
+        full = true;
+        raised = true;
+        placed = placeOne(board, shortNet, longNet, deficit, at, p, full, false);
+      }
+      if (placed == null && p.plainOk()) {
         // last resort: plain rectangles take a little less room and add a little more
         placed = placeOne(board, shortNet, longNet, deficit, at, p, full, true);
-        if (placed == null) {
-          break;
+        if (placed != null) {
+          plain += placed.bumps();
         }
-        plain += placed.bumps();
+      }
+      if (placed == null) {
+        break;
       }
       bumps += placed.bumps();
       coupledBumps += placed.coupled() ? placed.bumps() : 0;
@@ -147,6 +174,7 @@ final class PairLengthMatcher {
       deficit = netLength(board, longNet) - netLength(board, shortNet);
     }
     double after = Math.abs(netLength(board, rule.a()) - netLength(board, rule.b()));
+    boolean windowed = p.window() > 0 && at != null;
     log.append(log.isEmpty() ? "" : "; ")
         .append(
             String.format(
@@ -159,7 +187,15 @@ final class PairLengthMatcher {
                 bumps,
                 plain,
                 coupledBumps,
-                full ? "full height" : "at most one pitch high"));
+                raised
+                    ? "full height after the low ones ran out"
+                    : full ? "full height" : "at most one pitch high"));
+    if (windowed) {
+      log.append(
+          String.format(
+              ", only within %.1f mm of the skew source%s",
+              p.window() / p.perMm(), after > target ? ": no more room there" : ""));
+    }
     if (at != null) {
       log.append(
           String.format(
@@ -193,7 +229,7 @@ final class PairLengthMatcher {
     double len = before;
     for (int guard = 0; guard < 100 && len < min; guard++) {
       Placed placed = placeOne(board, netNo, -1, min - len, null, p, true, false);
-      if (placed == null) {
+      if (placed == null && p.plainOk()) {
         placed = placeOne(board, netNo, -1, min - len, null, p, true, true);
       }
       if (placed == null) {
@@ -275,12 +311,14 @@ final class PairLengthMatcher {
 
   /**
    * Length that bumps could add on the short leg if those next to the partner stay at most one
-   * pitch high: an estimate from the room on each segment, before any bump is put in.
+   * pitch high: an estimate from the room on each segment, before any bump is put in (only the
+   * segments within the source window, when there is one).
    */
-  private static double smallBumpCapacity(RoutingBoard board, int netNo, int partnerNet, Params p) {
+  private static double smallBumpCapacity(
+      RoutingBoard board, int netNo, int partnerNet, FloatPoint source, Params p) {
     List<PolylineTrace> partner = traces(board, partnerNet);
     double cap = 0;
-    for (Seg s : segments(traces(board, netNo), partner, null, p)) {
+    for (Seg s : segments(traces(board, netNo), partner, p.window() > 0 ? source : null, p)) {
       PolylineTrace t = s.trace();
       double h = s.coupled() ? coupledHeight(t, partner, p) : p.hMax();
       double c = Math.min(p.gap(), h) / 6;
@@ -340,6 +378,9 @@ final class PairLengthMatcher {
               source != null
                   ? MeanderGeometry.pointSegment(source, a.toFloat(), b.toFloat())
                   : -len;
+          if (source != null && p.window() > 0 && rank > p.window()) {
+            continue; // no part of it is close enough to the source
+          }
           segs.add(new Seg(t, i, a, b, runsAlongside(t, a, b, partner), rank));
         }
       }
@@ -471,6 +512,12 @@ final class PairLengthMatcher {
         List<Long> starts = starts(Math.round(at - block / 2.0), lo, hi, Math.max(1, w / 2), 16);
         for (int[] nv : normals) {
           for (long s : starts) {
+            if (source != null
+                && p.window() > 0
+                && MeanderGeometry.at(a, u, nv, s + block / 2, 0).toFloat().distance(source)
+                    > p.window()) {
+              continue; // the run's middle is too far from the source
+            }
             List<IntPoint> run = MeanderGeometry.run(a, u, nv, s, n, w, h, c, between);
             if (!clearOfOwnNet(run, t, seg.index(), own, selfMin)) {
               continue;
