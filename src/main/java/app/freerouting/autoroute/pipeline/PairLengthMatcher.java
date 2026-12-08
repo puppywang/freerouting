@@ -21,15 +21,18 @@ import java.util.Set;
  * free-router fork: length matching by meanders, after routing.
  *
  * <ul>
- *   <li>Differential pairs ({@link PairRules} with a skew target): the shorter leg gets bumps until
- *       the length difference is within the target.
+ *   <li>Differential pairs ({@link PairRules} with a skew target): if the length difference is over
+ *       the target, the shorter leg gets bumps until the difference is as small as they can make it
+ *       (0.05 mm), no bump leaving a larger difference the other way.
  *   <li>Single nets with a minimum length ({@code (circuit (length max min))} in the design file):
  *       bumps until the net is at least that long. Nets of a matched pair are left to the pair.
  * </ul>
  *
  * <p>Bumps are rectangles with 45 degree chamfered corners ({@link MeanderGeometry}), put in as
- * runs of equal bumps on one segment, the legs of all bumps the meander spacing apart; height and
- * number sized to what is still missing, between the min and max meander amplitude. Where they go:
+ * runs of equal bumps on one segment: bump width and the distance between the legs of neighbouring
+ * bumps are the meander spacing (at least the net's own clearance), so there is one bump every two
+ * spacings; height and number sized to what is still missing, between the min and max meander
+ * amplitude. Where they go:
  *
  * <ol>
  *   <li>Straight orthogonal or diagonal segments that do not run next to the partner leg, nearest
@@ -46,6 +49,15 @@ import java.util.Set;
  * Meandering both legs of a coupled stretch together would keep them together but does not change
  * the difference: at the two turns at the base of a bump one leg runs on the outside, at the two
  * turns at its top the other one, so both gain the same length.
+ *
+ * <p>If no chamfered bump fits anywhere, plain rectangles are tried as a last resort (they take a
+ * little less room and add a little more); the log counts them.
+ *
+ * <p>Every candidate is checked against the other segments of its own net on the layer (at least
+ * the net's own clearance; the pieces leaving and joining the segment are not checked against the
+ * segment's neighbours, which they meet along the copper) and with the board's clearance check
+ * ({@link RoutingBoard#checkPolylineTrace}) before it replaces the trace, so the result is clean by
+ * construction. User fixed traces are not changed.
  */
 final class PairLengthMatcher {
 
@@ -115,11 +127,19 @@ final class PairLengthMatcher {
     double deficit = before;
     int bumps = 0;
     int coupledBumps = 0;
+    int plain = 0;
     double fromSource = 0;
-    for (int guard = 0; guard < 100 && deficit > target; guard++) {
-      Placed placed = placeOne(board, shortNet, longNet, deficit, at, p, full);
+    // once over the target, match as closely as the bumps allow
+    double goal = 0.05 * p.perMm();
+    for (int guard = 0; guard < 100 && deficit > goal; guard++) {
+      Placed placed = placeOne(board, shortNet, longNet, deficit, at, p, full, false);
       if (placed == null) {
-        break;
+        // last resort: plain rectangles take a little less room and add a little more
+        placed = placeOne(board, shortNet, longNet, deficit, at, p, full, true);
+        if (placed == null) {
+          break;
+        }
+        plain += placed.bumps();
       }
       bumps += placed.bumps();
       coupledBumps += placed.coupled() ? placed.bumps() : 0;
@@ -130,12 +150,14 @@ final class PairLengthMatcher {
     log.append(log.isEmpty() ? "" : "; ")
         .append(
             String.format(
-                "%s/%s skew %.2f -> %.2f mm (%d bump(s), %d next to the partner, %s there",
+                "%s/%s skew %.2f -> %.2f mm (%d bump(s), %d plain rectangle(s), %d next to the"
+                    + " partner, %s there",
                 board.rules.nets.get(rule.a()).name,
                 board.rules.nets.get(rule.b()).name,
                 before / p.perMm(),
                 after / p.perMm(),
                 bumps,
+                plain,
                 coupledBumps,
                 full ? "full height" : "at most one pitch high"));
     if (at != null) {
@@ -170,7 +192,10 @@ final class PairLengthMatcher {
     int bumps = 0;
     double len = before;
     for (int guard = 0; guard < 100 && len < min; guard++) {
-      Placed placed = placeOne(board, netNo, -1, min - len, null, p, true);
+      Placed placed = placeOne(board, netNo, -1, min - len, null, p, true, false);
+      if (placed == null) {
+        placed = placeOne(board, netNo, -1, min - len, null, p, true, true);
+      }
       if (placed == null) {
         break;
       }
@@ -223,8 +248,9 @@ final class PairLengthMatcher {
   }
 
   /**
-   * Puts one bump on {@code netNo}; null if none fits anywhere. {@code full}: bumps next to the
-   * partner may be full height, else at most one pitch.
+   * Puts one run of bumps on {@code netNo}; null if none fits anywhere. {@code full}: bumps next to
+   * the partner may be full height, else at most one pitch. {@code plain}: rectangles without
+   * chamfers.
    */
   private static Placed placeOne(
       RoutingBoard board,
@@ -233,11 +259,13 @@ final class PairLengthMatcher {
       double deficit,
       FloatPoint source,
       Params p,
-      boolean full) {
+      boolean full,
+      boolean plain) {
+    boolean overshootOk = partnerNet <= 0; // a single net must reach its minimum
     List<PolylineTrace> own = traces(board, netNo);
     List<PolylineTrace> partner = traces(board, partnerNet);
     for (Seg s : segments(own, partner, source, p)) {
-      Placed placed = tryBump(board, s, own, partner, deficit, source, p, full);
+      Placed placed = tryBump(board, s, own, partner, deficit, source, p, full, plain, overshootOk);
       if (placed != null) {
         return placed;
       }
@@ -255,7 +283,7 @@ final class PairLengthMatcher {
     for (Seg s : segments(traces(board, netNo), partner, null, p)) {
       PolylineTrace t = s.trace();
       double h = s.coupled() ? coupledHeight(t, partner, p) : p.hMax();
-      double c = Math.min(p.gap(), h) / 4;
+      double c = Math.min(p.gap(), h) / 6;
       double span = p.gap() + 2 * c;
       double between = p.gap() - 2 * c;
       double margin = endMargin(t, p);
@@ -269,16 +297,12 @@ final class PairLengthMatcher {
   }
 
   /**
-   * Straight length kept at each end of a segment before a bump starts: half the meander spacing,
-   * at least the net's own clearance. A bump never starts right at a corner (no sharp angles);
-   * whether it comes too close to the neighbouring segments is checked on its corners.
+   * Straight length kept at each end of a segment before a bump starts, so that a bump never starts
+   * right at a corner (no sharp angles): a quarter of the meander spacing, at least the line width.
+   * Whether a bump comes too close to the neighbouring segments is checked on its corners.
    */
   private static double endMargin(PolylineTrace t, Params p) {
-    double own =
-        2.0 * t.getHalfWidth()
-            + t.board.rules.clearanceMatrix.getValue(
-                t.clearanceClassIndex(), t.clearanceClassIndex(), t.getLayer(), false);
-    return Math.max(p.gap() / 2, own);
+    return Math.max(p.gap() / 4, 2.0 * t.getHalfWidth());
   }
 
   /** Height cap of a bump next to the partner: one pair pitch, at least the minimum amplitude. */
@@ -362,14 +386,21 @@ final class PairLengthMatcher {
       double deficit,
       FloatPoint source,
       Params p,
-      boolean full) {
+      boolean full,
+      boolean plain,
+      boolean overshootOk) {
     PolylineTrace t = seg.trace();
     IntPoint a = seg.a();
     IntPoint b = seg.b();
     int[] u = MeanderGeometry.direction(a, b);
     double unit = MeanderGeometry.unit(u);
     long total = MeanderGeometry.steps(a, b);
-    long w = Math.max(1, Math.round(p.gap() / unit));
+    double selfMin =
+        2.0 * t.getHalfWidth()
+            + board.rules.clearanceMatrix.getValue(
+                t.clearanceClassIndex(), t.clearanceClassIndex(), t.getLayer(), false);
+    // bump width = leg spacing: the meander spacing, at least the net's own clearance
+    long w = Math.max(Math.max(1, Math.round(p.gap() / unit)), (long) Math.ceil(selfMin / unit));
     long margin = (long) Math.ceil(endMargin(t, p) / unit);
     double hMaxBoard = seg.coupled() && !full ? coupledHeight(t, partner, p) : p.hMax();
     long hMin = Math.max(1, (long) Math.ceil(p.hMin() / unit));
@@ -407,21 +438,16 @@ final class PairLengthMatcher {
       double par = ((source.x - fa.x) * dx + (source.y - fa.y) * dy) / (dx * dx + dy * dy);
       at = Math.max(0, Math.min(1, par)) * total;
     }
-    double selfMin =
-        2.0 * t.getHalfWidth()
-            + board.rules.clearanceMatrix.getValue(
-                t.clearanceClassIndex(), t.clearanceClassIndex(), t.getLayer(), false);
     Point[] corners = t.polyline().corners();
-    long selfSteps = (long) Math.ceil(selfMin / unit);
     for (long h : heights) {
-      long c = MeanderGeometry.chamfer(w, h);
+      long c = plain ? 0 : MeanderGeometry.chamfer(w, h);
       double added = MeanderGeometry.addedLength(h, c, unit);
-      if (added >= 2 * deficit && h > hMin) {
+      if (added >= 2 * deficit && (h > hMin || !overshootOk)) {
         continue; // would leave a larger difference the other way
       }
       long span = MeanderGeometry.span(w, c);
-      // legs of neighbouring bumps the meander spacing apart, as within a bump
-      long between = Math.max(w - 2 * c, selfSteps);
+      // legs of neighbouring bumps w apart, as within a bump: one bump every 2 w
+      long between = Math.max(1, w - 2 * c);
       long room = total - 2 * margin;
       if (room < span) {
         continue;
@@ -509,7 +535,11 @@ final class PairLengthMatcher {
         }
         FloatPoint q1 = c[i].toFloat();
         FloatPoint q2 = c[i + 1].toFloat();
+        boolean neighbour = q == t && (i == index - 1 || i == index + 1);
         for (int k = 0; k + 1 < bump.size(); k++) {
+          if (neighbour && (k == 0 || k + 2 == bump.size())) {
+            continue; // the pieces leaving and joining the segment meet its neighbours along it
+          }
           if (MeanderGeometry.segmentDistance(
                   bump.get(k).toFloat(), bump.get(k + 1).toFloat(), q1, q2)
               < minDist) {

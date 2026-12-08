@@ -89,10 +89,10 @@ class MeanderGeometryTest {
   }
 
   @Test
-  void chamferIsAQuarterOfTheSmallerSide() {
-    assertEquals(15, MeanderGeometry.chamfer(60, 90));
-    assertEquals(3, MeanderGeometry.chamfer(60, 12));
-    assertEquals(0, MeanderGeometry.chamfer(60, 3));
+  void chamferIsASixthOfTheSmallerSide() {
+    assertEquals(10, MeanderGeometry.chamfer(60, 90));
+    assertEquals(2, MeanderGeometry.chamfer(60, 12));
+    assertEquals(0, MeanderGeometry.chamfer(60, 5));
   }
 
   @Test
