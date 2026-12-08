@@ -25,6 +25,13 @@ import app.freerouting.util.VersionChecker;
  */
 public final class FreeroutingCli {
 
+  /**
+   * free-router fork marker in the start-up line. The fork is marked here, not in the version: a
+   * different version makes GlobalSettings re-save the shared freerouting.json, which drops its
+   * router section and so changes the routing of every Freerouting build on the machine.
+   */
+  public static final String FREE_ROUTER_FORK = "free-router fork fr.1";
+
   private FreeroutingCli() {}
 
   /**
@@ -45,7 +52,8 @@ public final class FreeroutingCli {
             + Constants.FREEROUTING_VERSION
             + " (build-date: "
             + Constants.FREEROUTING_BUILD_DATE
-            + ")");
+            + ") "
+            + FREE_ROUTER_FORK);
 
     GlobalSettings globalSettings =
         GlobalSettingsBootstrap.initialize(args, loggingConfig.fileLoggingLocation(), true);
