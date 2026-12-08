@@ -330,6 +330,32 @@ tasks.register('executableJar', Jar) {
     }
 }
 
+// free-router fork: a headless CLI jar with the same entry point and classpath as the native
+// freerouting-cli image (graalvmNative below), so `java -jar freerouting-cli.jar ...` is a
+// drop-in for the native executable.
+tasks.register('cliJar', Jar) {
+    archiveBaseName = 'freerouting-cli'
+    archiveVersion = ''
+    archiveClassifier = ''
+
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    from {
+        configurations.cliRuntimeClasspath.collect { zipTree(it) }
+    } {
+        exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+        exclude 'org/apache/logging/log4j/core/lookup/JndiLookup.class'
+        exclude 'org/apache/logging/log4j/core/net/JndiManager.class'
+        exclude 'org/apache/logging/log4j/core/net/JndiManager$*.class'
+    }
+
+    from files(sourceSets.main.output)
+
+    manifest {
+        attributes manifestAttributes + ['Main-Class': 'app.freerouting.cli.FreeroutingCli']
+    }
+}
+
 // Publishing — configuration lives in gradle/publishing.gradle
 
 apply from: 'gradle/publishing.gradle'
