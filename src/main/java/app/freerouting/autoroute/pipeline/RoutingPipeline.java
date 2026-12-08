@@ -4,6 +4,7 @@ import app.freerouting.autoroute.events.BoardUpdatedEventListener;
 import app.freerouting.autoroute.events.TaskStateChangedEventListener;
 import app.freerouting.core.RoutingJob;
 import app.freerouting.core.RoutingStage;
+import app.freerouting.logger.FRLogger;
 import app.freerouting.settings.RouterSettings;
 import java.util.ArrayList;
 import java.util.List;
@@ -100,7 +101,49 @@ public final class RoutingPipeline {
     runOptimizationStage();
     releaseExitStubs();
     removeDanglingCopper();
+    postProcessPairs();
     this.job.stage = RoutingStage.IDLE;
+  }
+
+  /**
+   * free-router fork: pull the legs of each differential pair together, then meander the shorter
+   * leg (both off by default). Logs the board's unrouted / violation counts afterwards, in the
+   * format of the routing stage, so that callers reading the last count see the final board.
+   */
+  private void postProcessPairs() {
+    if (this.job == null || this.job.board == null || this.job.routerSettings == null) {
+      return;
+    }
+    boolean changed = false;
+    try {
+      String line = PairCoupler.apply(this.job.board, this.job.routerSettings);
+      if (line != null) {
+        this.job.logInfo(line);
+        changed = true;
+      }
+    } catch (RuntimeException e) {
+      this.job.logWarning("Pair coupling failed: " + e.getMessage());
+    }
+    try {
+      String line = PairLengthMatcher.apply(this.job.board, this.job.routerSettings);
+      if (line != null) {
+        this.job.logInfo(line);
+        changed = true;
+      }
+    } catch (RuntimeException e) {
+      this.job.logWarning("Pair length matching failed: " + e.getMessage());
+    }
+    if (changed) {
+      app.freerouting.core.scoring.BoardStatistics stats =
+          new app.freerouting.core.scoring.BoardStatistics(this.job.board);
+      this.job.logInfo(
+          "Pair post-processing completed: final score "
+              + FRLogger.formatScore(
+                  stats.getRouterScore(this.job.routerSettings),
+                  stats.connections.incompleteCount,
+                  stats.clearanceViolations.totalCount)
+              + ".");
+    }
   }
 
   private void removeDanglingCopper() {
