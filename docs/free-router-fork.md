@@ -2,6 +2,8 @@
 
 分支 `free-router`，从 `v2.6.0` 拉出，只在本地维护。目的是让 Freerouting 按差分对布线（P、N 并排）并做等长绕线。free-router（`E:/HomeProject/free-router`）用它做评测和布线。
 
+> 状态（2026-12-09）：拉近、绕线、DSN 差分对、原生 exe 交付已完成，见第 9 节。第 1–8 节是调研和原型的记录。
+
 ## 1. 现状
 
 Freerouting 2.6 读得到差分对和长度数据，但自动布线完全不用：
@@ -30,6 +32,8 @@ export JAVA_HOME=D:/HomeProject/freerouting-fork/.tools/jdk-25
 
 - 新加的 `cliJar` 任务输出 `build/libs/freerouting-cli.jar`。入口和类路径与原生 `freerouting-cli`（GraalVM native image，`graalvmNative` 配置）相同：`app.freerouting.cli.FreeroutingCli` + `cliRuntimeClasspath`。所以 `java -jar freerouting-cli.jar <同样的参数>` 可以直接替换原生程序。
 - 自带的 `executableJar` 入口是带 GUI 的 `app.freerouting.Freerouting`，不用它。
+- **原生 exe**：`scripts/build/free-router-native-windows.cmd`，要 Oracle GraalVM for JDK 25（`GRAALVM_HOME`，PGO 只有 Oracle 版有）和 Visual Studio C++ 生成工具。照上游发布流程：先编插桩版，在 `fixtures/Issue508-DAC2020_bm01.dsn` 上跑一次训练，再编 PGO 版。只需要输出的 `freerouting-cli.exe`。不做 PGO 时比上游发布版慢 1.6–2 倍；做了以后和上游差不多。
+- 版本号保持 `2.6.0`，不要改（见第 10 节「共用配置文件」）。分支标记在 CLI 启动行：`Freerouting CLI v2.6.0 (build-date: …) free-router fork fr.1`。
 
 ### 等价性
 
@@ -136,7 +140,7 @@ dsn_prep.py 已经给每个网络写单独的类，并在 floorplan 的 `diff_pa
    ```
 
    原版 Freerouting 遇到不认识的作用域整段跳过（`Network.java` 的 `skipScope`），所以 dsn_prep 可以一直写，原版照常能读。分支读到后注册到 `BoardRules.differentialPairs`（`coupledSpacing`、`maxSkew` 已有字段）。
-   原型还没读 DSN，用路由设置 `--router.autorouter.pairs=P/N,P/N` 代替。
+   已实现（`io/specctra/parser/DiffPairScope.java`），见 [fork-notes/dsn-pairs.md](fork-notes/dsn-pairs.md)。`--router.autorouter.pairs=P/N,P/N` 仍可用。
 
 2. **长度**：用标准的 `(circuit (length max min))`，写在每个网络的类里，Freerouting 已经读进 `NetClass`。差分对的长度差写在上面的 `max_skew`，单位和 DSN 分辨率一致（mil）。
 
@@ -151,6 +155,8 @@ dsn_prep.py 已经给每个网络写单独的类，并在 floorplan 的 `diff_pa
 | `autorouter.pair_corridor_radius` | 走廊半宽，按对间距的倍数，默认 1.5 |
 | `autorouter.pair_couple_pull` | 布完把平行段拉到对间距 |
 | `autorouter.pair_skew_target_mm` | 布完绕线，直到长度差不超过这个值；0 或不设 = 关 |
+
+另外，DSN 里声明了 `gap` 的对自动拉近，声明了 `max_skew` 的对自动等长（`PairRules`），不需要上面的开关。
 
 开了后处理时，日志最后多一行 `Pair post-processing completed: final score … (N unrouted and M violations)`，free-router 读最后一个计数，所以门槛检查的是后处理之后的板子。
 
@@ -243,23 +249,57 @@ RC4 有两个种子剩 2–4.6 mm：短的那条（USB_DP）上能放下凸起�
 - 能先用的是"拉近 + 绕线"：默认关，按需打开；关时和原版逐字节相同。
 - 走廊先不推荐。下一步要么做 (b)，要么改成"两条腿同时搜索"（一个搜索状态里同时有 P、N 两个位置），工作量都在几周。
 
-## 9. 到产品质量的工作量
+## 9. 产品化结果（2026-12-09）
 
-| 项 | 工作量 | 内容 |
+第 4 节的 (c) 绕线、拉近、第 5 节的 DSN 差分对、交付都做完了。细节见 `docs/fork-notes/` 下的三份笔记：[dsn-pairs.md](fork-notes/dsn-pairs.md)、[pull.md](fork-notes/pull.md)、[meander.md](fork-notes/meander.md)。
+
+### 做了什么
+
+- **DSN 差分对**：`(network …)` 里的 `(pair <名字> (nets "P" "N") (gap g) (max_skew s))` 注册到 `BoardRules.differentialPairs`，声明值优先于名字识别。原版 v2.6.0 跳过这一段，SES 不变。
+- **每对的目标**（`PairRules`）：有 `gap` 的对做拉近，有 `max_skew` 的对做等长。全局设置 `pair_couple_pull`、`pair_skew_target_mm` 仍然有效，对所有对生效。
+- **拉近**（`PairCoupler`）：整段平移和 45° 折线，斜段、拐角、焊盘出线段都处理。对间距 = 半宽之和 + max(间距规则, gap)。**每次移动都不许增大长度差**（硬约束，容差 0.01 mm）。
+- **绕线**（`PairLengthMatcher`）：
+  - 凸起是四角 45° 倒角的矩形，一段放一串相同的凸起，补到 0.05 mm 为止。
+  - 先找长度差的来源，离来源近的段先用；先用不和对方并排的段。
+  - 都放不下时，最后才用不带倒角的矩形，日志里单独计数。
+  - `(circuit (length max min))` 的单网络最小长度也补。
+- **交付**：
+  - `scripts/build/free-router-native-windows.cmd` 按上游发布流程编出 PGO 原生 exe。
+  - MCP 用 `pcb-flow/install_router.mjs` 安装本地版本，`dsn_prep.py` 写 `(pair …)`。
+  - free-router 的 `rules gen` 只给高速对写 `max_skew_mm`。
+- **版本号不改**：程序版本仍是 2.6.0，分支标记 `free-router fork fr.1` 写在 CLI 启动行。版本号不同会让 Freerouting 重写共用的 `%APPDATA%\freerouting\freerouting.json` 并清空 router 段，见第 10 节。
+
+### 结果
+
+rc4 / h723，种子 1–4，门槛全部 4/4，信号过孔和总线长和不做后处理时相同。数字是 USB 长度差（mm），括号里是均值。
+
+| 口径 | 板 | 原版 v2.6.0 | 原型 | 现在 |
+|---|---|---|---|---|
+| `rules gen` 规则（USB 11 mil、gap 6.3、max_skew 1 mm），只靠 DSN 声明 | RC4 | 13.5–14.5 | 0 / 0 / 6.08 / 1.35（1.86） | 0.23 / 1.19 / 1.54 / 0.23（**0.80**） |
+|  | H723 | 0.5–3.0 | 0.13 | 0.13 |
+| 默认线宽，全局开关（拉近 + 绕线 0.5 mm） | RC4 | 9.3–14.1 | 2.12 / 0 / 4.59 / 0.11（1.71） | 0.10 / 0 / 0 / 1.95（**0.51**） |
+|  | H723 | 0.8–7.6 | 0 / 0 / 0 / 0.47（0.12） | 0 / 0 / 0 / 0（**0**） |
+
+- USB 耦合比例：`rules gen` 口径 12–28%（原版约 8%）；默认线宽口径 11–53%。
+- CAN（PT_FCAND）长度差：0–0.85 mm，都在目标以内。
+- 等价性：所有开关关闭、DSN 不带 `(pair …)` 时，jar 和 PGO 原生 exe 的 SES 都和原生 v2.6.0 逐字节相同（rc4 / h723，种子 0、1）。
+- 单元测试：autoroute、settings、io、rules 几组全过，新增约 40 个。
+
+### 剩下的工作
+
+| 项 | 估计 | 内容 |
 |---|---|---|
-| 绕线 (c) | 1–1.5 周 | 45 度或圆角凸起、双边、在长度差产生的地方补偿、差分对整体绕线（两条一起）、按 `(circuit (length …))` 做单网络等长；编辑器里核对 DRC |
-| 拉近 | 3–5 天 | 处理拐角和斜段、两条腿对称、焊盘出线段 |
-| DSN `(pair …)` | 1–2 天 | `Network.java` 读进 `differentialPairs`（含间距、长度差）；dsn_prep 写出；去掉 `autorouter.pairs` 的依赖 |
-| 测试 | 3–5 天 | Java 几何单元测试；一块小的两焊盘对测试板；回归要多几块带高速对的板子 |
-| 交付 | 2–3 天 | MCP 带 jar（要 Java 25 运行时）或用 GraalVM 把分支编成原生 `freerouting-cli`（`graalvmNative` 配置已有，没试） |
-| 走廊 (a) 做到可用 | 2–3 周，结果不确定 | 两条腿同时搜索或先给第二条留位置；过孔配对代价 |
-| 宽线 (b) | 4–6 周，风险高 | 见第 4 节 |
+| 编辑器 DRC 核对 | 半天 | 在立创 EDA 的副本上导入分支布线的结果，跑 DRC |
+| 直角凸起的开关 | 半天 | 每个种子会用 1–2 个直角矩形；要一个设置能关掉 |
+| 在差异处附近补偿 | 1 周 | RC4 的来源附近没有直线段，凸起离来源 5–7 mm；要在斜段、拐角处放更矮的凸起，或跨拐角 |
+| 拉近和绕线的配合 | 2–3 天 | 拉近把段拉成并排后，能放全高凸起的段变少；拉近时给绕线留几段 |
+| 两条腿一起搜索 / 宽线 (b) | 2–6 周，结果不确定 | 真正的成对布线，等有高速板子再做 |
 
 ## 10. 还没解决的
 
-- DSN 里的差分对关键字还没读，原型靠 `--router.autorouter.pairs`。
+- **共用配置文件**：每个 Freerouting 版本都读 `%APPDATA%\freerouting\freerouting.json`（优先级低于命令行）。版本号不同的程序启动时会重写它，router 段被清空（例如 `fanout.enabled=false` 丢失），之后本机所有 Freerouting 的结果都会变。2026-12-08 改版本号时发生过一次，已从记录恢复。现在 free-router 的 bench 和 MCP 都用自己的用户数据目录，并显式传 `fanout.enabled=false`、`max_threads=1`。
 - 后处理只处理整数坐标、水平 / 竖直 / 45 度的直线段；任意角度的板子用不上。
-- 绕线高度下限 `meander_min_amplitude_mm`，长度差小于两倍下限时会多补一点（最多约 0.4 mm）。
+- 用户固定（protect）的走线不改，所以 `--critical-first` 锁住的差分对不会被拉近和绕线。
 - 开优化器时没测过：后处理在优化器之后，顺序上没问题，但优化器会把走廊的效果拆掉。
 - 只在两块同家族、不拥挤的 4 层板上测过；没有真正的高速差分对。
-- jar 在多个同时跑时比原生慢 25–30%（JIT）。
+- 评测不要和别的 sweep 并行：机器过载时会触发 300 s 超时，结果无效。
