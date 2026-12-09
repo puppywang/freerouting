@@ -4,6 +4,7 @@ import app.freerouting.analytics.FRAnalytics;
 import app.freerouting.analytics.model.JobLifecycleStatus;
 import app.freerouting.core.RoutingJob;
 import app.freerouting.core.RoutingJobState;
+import app.freerouting.core.results.ClearanceDiffReport;
 import app.freerouting.core.results.RoutingResultManifest;
 import app.freerouting.io.FileFormat;
 import app.freerouting.logger.FRLogger;
@@ -262,7 +263,34 @@ public final class CliRunner {
               + "' ("
               + routingJob.output.format
               + ")...");
-      Files.write(outputFilePath, outputData.readAllBytes());
+      byte[] outputBytes = outputData.readAllBytes();
+      boolean clearanceEvidence =
+          routingJob.output.format == FileFormat.SES
+              && routingJob.input != null
+              && routingJob.input.format == FileFormat.DSN;
+      if (clearanceEvidence) {
+        Files.deleteIfExists(ClearanceDiffReport.sidecarPath(outputFilePath));
+      }
+      Files.write(outputFilePath, outputBytes);
+      if (clearanceEvidence) {
+        try {
+          var evidence = ClearanceDiffReport.write(routingJob, outputFilePath, outputBytes);
+          int incomplete =
+              new app.freerouting.drc.DesignRulesChecker(routingJob.board, null)
+                  .getIncompleteCount();
+          FRLogger.info(
+              "Final physical DRC: incomplete connections: "
+                  + incomplete
+                  + ", clearance violations: "
+                  + evidence.output().size());
+          FRLogger.info(
+              "Saved exact-input/output clearance evidence '"
+                  + ClearanceDiffReport.sidecarPath(outputFilePath).toAbsolutePath()
+                  + "'.");
+        } catch (IOException | RuntimeException failure) {
+          FRLogger.warn("Clearance evidence is unavailable: " + failure.getMessage());
+        }
+      }
       if (Files.exists(outputFilePath) && Files.size(outputFilePath) > 0) {
         FRLogger.info(
             "Successfully saved output file '"

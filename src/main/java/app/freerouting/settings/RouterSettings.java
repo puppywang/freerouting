@@ -115,6 +115,10 @@ public class RouterSettings implements Serializable, Cloneable {
   @SerializedName("neck_width_um")
   public Double neckWidthUm;
 
+  /** Explicit manufacturing floor for automatic narrowing, in micrometres; null or zero is off. */
+  @SerializedName("min_trace_width_um")
+  public Double minTraceWidthUm;
+
   /**
    * Measure a pin's or via's copper (a circle, a pad polygon) where the search tree's octagons
    * overlap, in the clearance query, the via checks, via shoves and moves, and the clearance
@@ -781,6 +785,7 @@ public class RouterSettings implements Serializable, Cloneable {
     result.planeNets = this.planeNets != null ? this.planeNets.clone() : null;
     result.planeAsObstacle = this.planeAsObstacle;
     result.neckWidthUm = this.neckWidthUm;
+    result.minTraceWidthUm = this.minTraceWidthUm;
     result.exactCopper = this.exactCopper;
     result.strictDrc = this.strictDrc;
     result.tracePullTightAccuracy = this.tracePullTightAccuracy;

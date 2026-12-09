@@ -7,7 +7,9 @@ import app.freerouting.board.model.items.Pin;
 import app.freerouting.board.model.structure.Unit;
 import app.freerouting.core.library.Padstack;
 import app.freerouting.geometry.planar.ConvexShape;
+import app.freerouting.geometry.planar.IntBox;
 import app.freerouting.geometry.planar.Point;
+import app.freerouting.geometry.planar.TileShape;
 import app.freerouting.logger.FRLogger;
 import app.freerouting.rules.Net;
 import app.freerouting.rules.NetClass;
@@ -17,12 +19,51 @@ import app.freerouting.settings.RouterSettings;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Map;
 import java.util.Set;
 
 /** Structure for controlling the autoroute algorithm. */
 public class AutorouteControl {
 
   public final RouterSettings settings;
+
+  /** Fixed escape source items that must be reached through their declared launch instead. */
+  public final Set<Integer> suppressedConnectionItems;
+
+  public final Map<Integer, RoutingBoard.ConnectionAnchor> connectionAnchors;
+
+  /** Restrict a guided terminal to its actual point/layer; all ordinary targets are unchanged. */
+  public TileShape connectionShape(Item item, int layer, TileShape ordinary) {
+    RoutingBoard.ConnectionAnchor anchor = connectionAnchors.get(item.getId());
+    if (anchor == null) {
+      return ordinary;
+    }
+    return anchor.layer() == layer ? TileShape.getInstance(anchor.point()) : IntBox.EMPTY;
+  }
+
+  /**
+   * An artificial free-room partition cannot shrink an already physical-width-safe anchor. Recheck
+   * the whole ordinary-width copper disc against the current board on every search.
+   */
+  public TileShape anchoredConnectionShape(Item item, int layer, TileShape roomShape) {
+    RoutingBoard.ConnectionAnchor anchor = connectionAnchors.get(item.getId());
+    if (anchor == null
+        || anchor.layer() != layer
+        || suppressedConnectionItems.contains(item.getId())
+        || traceHalfWidth[layer] != anchor.halfWidth()) {
+      return IntBox.EMPTY;
+    }
+    TileShape point = TileShape.getInstance(anchor.point()).intersection(roomShape);
+    if (point.isEmpty()
+        || !item.board.checkShape(
+            new app.freerouting.geometry.planar.Circle(anchor.point(), anchor.halfWidth()),
+            layer,
+            new int[] {netNumber},
+            traceClearanceClassIndex)) {
+      return IntBox.EMPTY;
+    }
+    return point;
+  }
 
   /** The horizontal and vertical trace costs on each layer. */
   public final ExpansionCostFactor[] traceCosts;
@@ -172,6 +213,8 @@ public class AutorouteControl {
   private AutorouteControl(
       RoutingBoard board, RouterSettings settings, ExpansionCostFactor[] traceCosts) {
     this.settings = settings;
+    this.connectionAnchors = board.getConnectionAnchors();
+    this.suppressedConnectionItems = board.getSuppressedConnectionItems();
     this.viaInPad =
         settings != null
             && settings.autorouter != null

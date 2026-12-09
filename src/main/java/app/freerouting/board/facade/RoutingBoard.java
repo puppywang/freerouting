@@ -68,7 +68,42 @@ import java.util.TreeSet;
  */
 public class RoutingBoard extends BasicBoard implements Serializable {
 
+  // Retain the pre-anchor board stream identity so existing saved boards remain readable.
+  private static final long serialVersionUID = 2787095021839108160L;
+
   public final app.freerouting.autoroute.RoutingFailureLog failureLog;
+
+  /** A fixed escape's legal ordinary-width entry, in internal board coordinates. */
+  public record ConnectionAnchor(int layer, IntPoint point, int halfWidth)
+      implements Serializable {}
+
+  // Serialized with private routing snapshots so fallback/history cannot lose the fixed exits.
+  // Null on ordinary boards preserves the existing routing behavior.
+  private Map<Integer, ConnectionAnchor> connectionAnchors;
+  private Set<Integer> suppressedConnectionItems;
+
+  /** Returns immutable explicit launch anchors, or an empty map for normal routing. */
+  public Map<Integer, ConnectionAnchor> getConnectionAnchors() {
+    return connectionAnchors == null ? Map.of() : connectionAnchors;
+  }
+
+  /** Returns prefix items that are connected through a declared launch. */
+  public Set<Integer> getSuppressedConnectionItems() {
+    return suppressedConnectionItems == null ? Set.of() : suppressedConnectionItems;
+  }
+
+  /** Publishes a fully validated escape batch's immutable connection hints. */
+  public void setConnectionHints(
+      Map<Integer, ConnectionAnchor> anchors, Set<Integer> suppressedItems) {
+    connectionAnchors = Map.copyOf(anchors);
+    suppressedConnectionItems = Set.copyOf(suppressedItems);
+  }
+
+  /** Removes temporary routing hints after generated escape copper is released. */
+  public void clearConnectionHints() {
+    connectionAnchors = null;
+    suppressedConnectionItems = null;
+  }
 
   /** The area marked for optimizing the route. */
   public transient ChangedArea changedArea;

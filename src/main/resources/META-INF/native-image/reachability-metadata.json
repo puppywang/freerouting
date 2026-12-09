@@ -101,6 +101,10 @@
       "serializable": true
     },
     {
+      "type": "app.freerouting.board.facade.RoutingBoard$ConnectionAnchor",
+      "serializable": true
+    },
+    {
       "type": "app.freerouting.board.model.items.BoardItemType",
       "serializable": true
     },

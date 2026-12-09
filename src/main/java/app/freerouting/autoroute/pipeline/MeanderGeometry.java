@@ -225,6 +225,56 @@ final class MeanderGeometry {
     return len;
   }
 
+  /**
+   * Rejects a copper shortcut between nonlocal parts of a proposed meander. A monotone turn of at
+   * most 90 degrees is one joined corner; its adjacent chamfer supports may overlap normally.
+   * Returning toward an earlier leg, changing turn direction, or a U-turn is not such a corner.
+   */
+  static boolean copperSeparated(Point[] path, double minimum) {
+    for (int first = 0; first + 1 < path.length; first++) {
+      for (int second = first + 2; second + 1 < path.length; second++) {
+        if (oneJoinedCorner(path, first, second)) {
+          continue;
+        }
+        if (segmentDistance(
+                path[first].toFloat(), path[first + 1].toFloat(),
+                path[second].toFloat(), path[second + 1].toFloat())
+            < minimum) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private static boolean oneJoinedCorner(Point[] path, int first, int last) {
+    double direction = 0;
+    double total = 0;
+    for (int at = first + 1; at <= last; at++) {
+      FloatPoint a = path[at - 1].toFloat();
+      FloatPoint b = path[at].toFloat();
+      FloatPoint c = path[at + 1].toFloat();
+      double dx1 = b.x - a.x;
+      double dy1 = b.y - a.y;
+      double dx2 = c.x - b.x;
+      double dy2 = c.y - b.y;
+      double angle = Math.atan2(dx1 * dy2 - dy1 * dx2, dx1 * dx2 + dy1 * dy2);
+      if (Math.abs(angle) < 1e-12) {
+        continue;
+      }
+      double sign = Math.signum(angle);
+      if (direction != 0 && sign != direction) {
+        return false;
+      }
+      direction = sign;
+      total += Math.abs(angle);
+      if (total > Math.PI / 2 + 1e-12) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** Distance between segments p1-p2 and q1-q2. */
   static double segmentDistance(FloatPoint p1, FloatPoint p2, FloatPoint q1, FloatPoint q2) {
     if (segmentsCross(p1, p2, q1, q2)) {

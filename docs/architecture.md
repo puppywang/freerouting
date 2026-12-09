@@ -66,6 +66,90 @@ flowchart TD
     CORE --> AR
 ```
 
+## Joint differential-pair routing in the local free-router branch
+
+The optional `router.autorouter.pair_joint_route` stage lives in
+`autoroute.pipeline.PairJointRouter`. `RoutingPipeline` runs it after pin exit stubs and any
+explicit `PinEscapeGuides`, before ordinary autorouting. A single A* search reserves the combined P/N ribbon; it does not route one
+leg and ask the other to follow. Heading-aware 45-degree offsets share the same centreline.
+The grid starts at a pin-pair midpoint, with the other endpoint's phase available within the
+same per-layer state budget. Tighter explicit skew constraints route first, then configured
+priority classes, then shorter pairs. Every step checks the common envelope and each real
+leg separately. The latter must treat the opposite leg's existing branches and through-hole
+pads as obstacles, while preserving access to its own legal junctions.
+Pin escapes are checked separately. Where necessary, equal-span, equal-size via pairs at the
+endpoints put both legs onto the same alternate signal layer.
+
+The board model owns all geometry, clearance, and connectivity checks. Both legs, their escapes,
+and any paired vias are one undo transaction: complete physical-copper DRC and per-net
+connectivity must pass before any generated item is retained. Each completed pair is then
+physically length-matched before the next pair can occupy its compensation space. Actual
+endpoint paths and paired barrel-transition totals must meet its rule; failure rolls back the
+entire pair, including guide and return vias. Explicit guide/local-branch/narrow geometry stays
+protected during matching. Accepted generated copper is re-fixed through ordinary routing,
+optimization and late fallback-net postprocessing, and is released only after these stages.
+No GUI state, virtual nets, or clearance-matrix changes are involved. A failed physical candidate
+continues the search; probing a candidate preserves the caller's undo snapshot. Each launch is
+also checked with real copper before it can suppress a more expensive valid launch. Final
+candidates compare the complete board's physical-clearance item pairs before and after the
+transaction, including reverse checks: a same-net via forbidden from touching an SMD pad may
+be reported only by the pad, not by the newly inserted via.
+
+An explicitly enabled, bounded narrow pin escape may precede the normal-width ribbon or an
+endpoint via. It is a separate trace with its real width in SES. The width and complete escape
+length are bounded independently; this does not relax clearance or silently narrow a whole net.
+The default leaves this option disabled. The optional `router.min_trace_width_um` is applied by
+`HeadlessBoardManager` after loading the design, through the existing
+`BoardRules.minAllowedTraceHalfWidth`. It gives DSN users the same hard automatic-narrowing
+floor already supplied by KiCad project rules, and does not lower an imported minimum.
+
+Three-pin nets are supported only when each leg has two pins within a separated 2 mm cluster
+on the same DSN component and one remote pin. This geometric grouping also handles exporters
+that flatten the whole PCB into one DSN component. A paired local branch is preferred. Mirrored
+duplicate pins such as Type-C USB2 may instead use short local stitches (at most 4 mm per
+leg). `ConnectorStitchRouter` tries deterministic 45-degree templates with a short terminal leg,
+then a single endpoint via to a through-hole pin, using the actual class width and padstack.
+The ordinary local maze remains a fallback with no ripup, shoving, or automatic neckdown.
+Their lengths and individual via counts are reported explicitly. Those stitches are not reported
+as a coupled ribbon. `ConnectorTrunkLaunches` can reuse an existing local stitch via for the
+remote trunk, avoiding a redundant return to the original signal layer. The remote trunk must
+still pass the joint search. All branches, trunk and vias commit together; a failed trunk removes
+the local branches as well.
+
+`PairBranchPaths` retains separate vertices for each signal layer, including at plated connector
+pins. It audits both remote-to-connector endpoint pairs independently. Each path reports its
+planar copper-centre length and ordinary-via versus through-hole-pin barrel transition counts.
+The two endpoint pairs must have matching transition totals and compatible skew intervals.
+The length matcher compensates their common trunk by the midpoint of the signed path skews,
+not by zeroing total copper length of branched nets. Local branches and explicit guide copper
+remain protected during matching. A width-split junction inside a real convex pad is accepted
+only when an existing centreline prefix from the pin centre is wholly inside the exact pad;
+that prefix is represented by its physical pad chord. Bounding-box-only containment is not
+sufficient. Outside-pad non-centreline copper shunts and graph cycles are rejected;
+meanders also require nonadjacent same-net copper separation. These geometric gates do not
+establish electromagnetic equivalence between an ordinary via and a plated connector pin.
+
+`GuidedPairLaunches` supports bounded, explicit full-width escapes for awkward endpoint
+handedness or a deliberately reserved compensation corridor. `pair_joint_endpoint_guides`
+uses actual DSN component/pin identities, layer names, and millimetres in the DSN coordinate
+frame. It never changes pin nets or rotates imported padstacks. Optional `reference_vias` on
+an explicit return net are inserted in the same transaction as the signal pair; they are not
+accepted as pre-existing baseline copper. The main trunk still uses joint search. A failed guide,
+physical check, trunk, or final connectivity audit rolls back all generated guide and return-via
+items. Other multi-point topologies and failed searches are logged
+individually and are not counted as joint successes. The setting defaults off, preserving the
+pre-existing routing path. Test evidence and remaining board-acceptance limits are recorded in
+[joint-routing-validation.md](joint-routing-validation.md).
+
+`PinEscapeGuides` is independent of joint routing and never narrows a whole net. Explicit
+single-pin guides form one all-or-nothing transaction before differential routing. They use
+real DSN identities and bounded widths/lengths, then hand off to the unchanged ordinary class.
+A relief segment alone is insufficient: the maze might still choose its original narrow via.
+The board therefore carries optional serialized connection anchors and suppressed prefix
+targets. Both maze expansion and path localization honor the exact final point/layer. Normal
+boards have no anchors, and private board history/fallback copies retain them. Fixed guide
+copper and hints are released only after postprocessing.
+
 ## Routing output and stream ownership
 
 `management.jobs.RoutingJobOutputWriter` serializes a complete board snapshot through the existing

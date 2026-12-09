@@ -2,6 +2,7 @@ package app.freerouting.autoroute.pipeline;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -143,6 +144,34 @@ class MeanderGeometryTest {
     assertEquals(new IntPoint(200, 0), out[out.length - 3]);
     assertEquals(new IntPoint(300, 80), out[out.length - 1]);
     assertEquals(4 + b.size() - 1, out.length);
+  }
+
+  @Test
+  void lowAmplitudeCentrelineGrowthCannotPassThroughItsOwnCopper() {
+    Point[] original = {new IntPoint(-1000, 0), new IntPoint(3000, 0)};
+    List<IntPoint> bump =
+        MeanderGeometry.bump(O, new int[] {1, 0}, new int[] {0, 1}, 0, 600, 50, 8);
+    Point[] candidate = MeanderGeometry.splice(original, 0, bump);
+    assertTrue(MeanderGeometry.length(List.of(candidate)) > 4000);
+    assertFalse(
+        MeanderGeometry.copperSeparated(candidate, 241.3),
+        "A 50 um excursion inside 241.3 um copper is a shortcut, not valid delay");
+  }
+
+  @Test
+  void fullSizeBumpsAndJoinedChamferCornersRemainLegal() {
+    Point[] original = {new IntPoint(-1000, 0), new IntPoint(3000, 0)};
+    List<IntPoint> bump =
+        MeanderGeometry.bump(O, new int[] {1, 0}, new int[] {0, 1}, 0, 600, 600, 100);
+    assertTrue(MeanderGeometry.copperSeparated(MeanderGeometry.splice(original, 0, bump), 395));
+    Point[] corner = {new IntPoint(-1000, 0), O, new IntPoint(100, 100), new IntPoint(100, 1000)};
+    assertTrue(MeanderGeometry.copperSeparated(corner, 395));
+  }
+
+  @Test
+  void returningLegCannotShortAcrossTheInsideOfTurn() {
+    Point[] hairpin = {O, new IntPoint(1000, 0), new IntPoint(1000, 200), new IntPoint(0, 200)};
+    assertFalse(MeanderGeometry.copperSeparated(hairpin, 241.3));
   }
 
   @Test

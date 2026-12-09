@@ -523,6 +523,30 @@ public class HeadlessBoardManager implements BoardManager {
     }
   }
 
+  /** Applies the explicit manufacturing floor without relaxing a stricter imported minimum. */
+  private void applyMinimumTraceWidth() {
+    if (this.board == null
+        || this.board.rules == null
+        || this.routingJob == null
+        || this.routingJob.routerSettings == null) {
+      return;
+    }
+    Double width = this.routingJob.routerSettings.minTraceWidthUm;
+    if (width == null || width == 0) {
+      return;
+    }
+    if (!Double.isFinite(width) || width < 0) {
+      FRLogger.warn("Ignoring router.min_trace_width_um because it is not positive and finite.");
+      return;
+    }
+    int half = (int) Math.ceil(this.board.communication.physicalToBoard(width, Unit.UM) / 2);
+    if (half > this.board.rules.getMinAllowedTraceHalfWidth()) {
+      this.board.rules.setMinAllowedTraceHalfWidth(half);
+      this.routingJob.logInfo(
+          "No automatic narrowing below router.min_trace_width_um=" + width + " um.");
+    }
+  }
+
   /**
    * Gives each plane the clearance and the minimum width of its zone in the KiCad board of the job.
    * A plane is matched to the zone of its net and layer; if the net has several zones on the layer,
@@ -1369,6 +1393,7 @@ public class HeadlessBoardManager implements BoardManager {
       this.routingJob.routerSettings.applyNetClassExclusions(this.board);
       applyKiCadDesignRules();
       applyKiCadProjectMinTrackWidth();
+      applyMinimumTraceWidth();
       applyKiCadZoneFillRules();
       applyKiCadNetlessCopper();
       applyCopperToEdgeClearanceOverride();
@@ -1455,6 +1480,8 @@ public class HeadlessBoardManager implements BoardManager {
                 loadedBoard.unfixableClearanceViolationsCount = unfixable;
                 loadedBoard.clearanceBaseline =
                     new app.freerouting.drc.ClearanceBaseline(violations);
+                app.freerouting.core.results.ClearanceDiffReport.captureBaseline(
+                    manager.routingJob, violations);
                 if (!violations.isEmpty()) {
                   warnPreExistingClearanceViolations(loadedBoard, violations);
                 }

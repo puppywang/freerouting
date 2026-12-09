@@ -252,6 +252,66 @@ public class AutorouterSettings implements Serializable, Cloneable {
       description = "free-router fork: meander pairs only this close to the skew source (0 = off)")
   public Double pairSkewSourceWindowMm;
 
+  /** Joint ribbon search for explicitly constrained pairs. Null or false keeps stock routing. */
+  @SerializedName("pair_joint_route")
+  @Schema(description = "free-router fork: jointly route each constrained P/N pair as one ribbon")
+  public Boolean pairJointRoute;
+
+  /**
+   * Bounded explicit pin escapes, followed by the normal joint ribbon search. Null/empty is off.
+   */
+  @SerializedName("pair_joint_endpoint_guides")
+  @Schema(description = "free-router fork: validated endpoint guides in input-DSN millimetres")
+  public PairJointEndpointGuide[] pairJointEndpointGuides;
+
+  /** CLI-safe JSON array of endpoint guides, decoded after the settings sources have merged. */
+  @SerializedName("pair_joint_endpoint_guides_json")
+  @Schema(description = "free-router fork: endpoint guide JSON string for CLI and settings sources")
+  public String pairJointEndpointGuidesJson;
+
+  /** Explicit bounded single-pin escapes, independent of pair_joint_route; null/empty is off. */
+  @SerializedName("pin_escape_guides_json")
+  @Schema(description = "free-router fork: atomic single-pin escape JSON in input-DSN millimetres")
+  public String pinEscapeGuidesJson;
+
+  /** Explicit single-layer local connections, independent of joint routing; null/empty is off. */
+  @SerializedName("local_connection_guides_json")
+  @Schema(description = "free-router fork: atomic local pin-to-pin copper in input-DSN millimetres")
+  public String localConnectionGuidesJson;
+
+  /** Centreline search grid in mm; rounded up when the pair needs a wider turn. */
+  @SerializedName("pair_joint_grid_mm")
+  @Schema(description = "free-router fork: joint pair grid in mm (default 0.15)")
+  public Double pairJointGridMm;
+
+  /** Optional explicit pad-escape width. Zero/null disables necked pair escapes. */
+  @SerializedName("pair_joint_breakout_width_mm")
+  @Schema(description = "free-router fork: explicit bounded pair escape width in mm (default off)")
+  public Double pairJointBreakoutWidthMm;
+
+  /** Maximum total path length of each necked pin escape. Zero/null disables it. */
+  @SerializedName("pair_joint_breakout_max_mm")
+  @Schema(description = "free-router fork: maximum length of each narrow pair escape in mm")
+  public Double pairJointBreakoutMaxMm;
+
+  /** Per-pair state budget, independent of the ordinary autorouter passes. */
+  @SerializedName("pair_joint_max_expansions")
+  @Schema(description = "free-router fork: joint pair state limit (default 80000)")
+  public Integer pairJointMaxExpansions;
+
+  /**
+   * Log at most five exact rejected candidates per search phase, including their physical geometry.
+   */
+  @SerializedName("pair_joint_diagnostics")
+  @Schema(
+      description = "free-router fork: bounded exact-rejection geometry diagnostics (default off)")
+  public Boolean pairJointDiagnostics;
+
+  /** Per-pair search stop; endpoint construction is not preempted at every operation. */
+  @SerializedName("pair_joint_timeout_ms")
+  @Schema(description = "free-router fork: joint pair time limit in ms (default 15000)")
+  public Integer pairJointTimeoutMs;
+
   @Override
   public AutorouterSettings clone() {
     try {
@@ -261,6 +321,9 @@ public class AutorouterSettings implements Serializable, Cloneable {
       }
       if (this.priorityNetClasses != null) {
         copy.priorityNetClasses = this.priorityNetClasses.clone();
+      }
+      if (this.pairJointEndpointGuides != null) {
+        copy.pairJointEndpointGuides = this.pairJointEndpointGuides.clone();
       }
       return copy;
     } catch (CloneNotSupportedException e) {

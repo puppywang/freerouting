@@ -30,6 +30,11 @@ public final class RoutingPipeline {
   private final BatchOptimizer optimizer;
   private final List<StageListener> stageListeners = new ArrayList<>();
   private final List<Integer> exitStubItems = new ArrayList<>();
+  private final List<Integer> pinEscapeItems = new ArrayList<>();
+  private final List<Integer> localConnectionItems = new ArrayList<>();
+  private final List<Integer> jointPairItems = new ArrayList<>();
+  private final List<Integer> jointProtectedItems = new ArrayList<>();
+  private final List<PairBranchPaths.Model> jointBranchModels = new ArrayList<>();
 
   private RoutingPipeline(RoutingJob job, Function<RoutingJob, BatchOptimizer> optimizerFactory) {
     this.job = job;
@@ -97,12 +102,91 @@ public final class RoutingPipeline {
         this.job.logInfo(stubs);
       }
     }
+    routePinEscapes();
+    routeLocalConnections();
+    routeJointPairs();
     runRoutingStage();
     runOptimizationStage();
     releaseExitStubs();
+    // Joint pairs have already passed physical path matching. Keep their copper fixed while
+    // fallback nets are coupled/matched so those stages cannot invalidate the accepted pairs.
     removeDanglingCopper();
     postProcessPairs();
+    if (this.job != null && this.job.board != null) {
+      PairJointRouter.release(this.job.board, this.jointPairItems);
+      PairJointRouter.release(this.job.board, this.pinEscapeItems);
+      PairJointRouter.release(this.job.board, this.localConnectionItems);
+      if (!this.pinEscapeItems.isEmpty()) {
+        this.job.board.clearConnectionHints();
+      }
+      this.pinEscapeItems.clear();
+      this.localConnectionItems.clear();
+      this.jointPairItems.clear();
+      this.jointProtectedItems.clear();
+      this.jointBranchModels.clear();
+    }
     this.job.stage = RoutingStage.IDLE;
+  }
+
+  /** Explicit single-pin escapes are independent of differential joint routing. */
+  private void routePinEscapes() {
+    if (this.job == null
+        || this.job.board == null
+        || this.job.routerSettings == null
+        || !this.job.routerSettings.getRunRouter()) {
+      return;
+    }
+    String line =
+        PinEscapeGuides.apply(
+            this.job.board,
+            this.job.routerSettings,
+            this.pinEscapeItems,
+            () -> this.job.thread != null && this.job.thread.isStopAutoRouterRequested());
+    if (line != null) {
+      this.job.logInfo(line);
+    }
+  }
+
+  /**
+   * Preserve explicit local power/control connections before shared routing consumes their space.
+   */
+  private void routeLocalConnections() {
+    if (this.job == null
+        || this.job.board == null
+        || this.job.routerSettings == null
+        || !this.job.routerSettings.getRunRouter()) {
+      return;
+    }
+    String line =
+        LocalConnectionGuides.apply(
+            this.job.board,
+            this.job.routerSettings,
+            this.localConnectionItems,
+            () -> this.job.thread != null && this.job.thread.isStopAutoRouterRequested());
+    if (line != null) {
+      this.job.logInfo(line);
+    }
+  }
+
+  /** Routes constrained differential pairs jointly before the ordinary router. */
+  private void routeJointPairs() {
+    if (this.job == null
+        || this.job.board == null
+        || this.job.routerSettings == null
+        || !this.job.routerSettings.getRunRouter()) {
+      return;
+    }
+    String line =
+        PairJointRouter.apply(
+            this.job.board,
+            this.job.routerSettings,
+            this.jointPairItems,
+            this.jointProtectedItems,
+            this.jointBranchModels,
+            () -> this.job.thread != null && this.job.thread.isStopAutoRouterRequested());
+    if (line != null) {
+      this.job.logInfo(line);
+    }
   }
 
   /**
@@ -125,7 +209,8 @@ public final class RoutingPipeline {
       this.job.logWarning("Pair coupling failed: " + e.getMessage());
     }
     try {
-      String line = PairLengthMatcher.apply(this.job.board, this.job.routerSettings);
+      String line =
+          PairLengthMatcher.apply(this.job.board, this.job.routerSettings, this.jointBranchModels);
       if (line != null) {
         this.job.logInfo(line);
         changed = true;

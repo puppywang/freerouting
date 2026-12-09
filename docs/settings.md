@@ -129,6 +129,14 @@ The primary way to configure Freerouting is through a JSON settings file. This f
 
 #### **`router` Section**
 
+- **`min_trace_width_um`** (local free-router branch): Explicit manufacturing floor for automatic
+  narrowing, including pin neckdown and joint-pair breakouts. Unset or `0` leaves existing behavior
+  unchanged. For example, `--router.min_trace_width_um=127` enforces at least 5 mil during
+  automatic narrowing. The value rounds upward to a whole half-width in board units and never
+  relaxes a stricter imported minimum. It does not rewrite existing copper or repair undersized
+  net-class rules; those remain subject to output validation. This is separate from
+  `router.neck_width_um`, which controls a routing retry and alone does not constrain every
+  pin-neckdown candidate.
 - **`default_preferred_direction_trace_cost`**: Cost factor for routing traces in the preferred direction.
 - **`default_undesired_direction_trace_cost`**: Cost factor for routing traces in undesired directions.
 - **`autorouter`**: Batch autorouter stage knobs. Canonical CLI is
@@ -139,6 +147,74 @@ The primary way to configure Freerouting is through a JSON settings file. This f
     - **`max_passes`**: Maximum autorouter passes. `0` means no limit.
     - **`stagnation_pass_limit`**: Consecutive passes without score improvement before the autorouter stops. Default is `10`. `0` (or negative) disables stagnation detection and allows routing to proceed up to `max_passes`. Equivalent CLI flag: `--router.autorouter.stagnation_pass_limit=<int>` (or `-spl <int>`).
     - **`max_items`**: Maximum items attempted in the autorouter stage.
+    - **`pair_joint_route`** (local free-router branch): jointly search constrained P/N pairs as a
+      ribbon before routing ordinary nets. Default `false`. Supports 45-degree pin escapes and
+      paired endpoint vias; explicit DSN pair rules or `pairs` identify eligible nets. Unsupported
+      topologies are reported and never counted as joint successes.
+    - **`pair_joint_endpoint_guides_json`**: CLI/settings-source entry point for explicit endpoint
+      guides. Supply the complete JSON array as one string value, for example one argv element
+      `--router.autorouter.pair_joint_endpoint_guides_json=[...]`. This is JSON content, not a
+      filename. Decode occurs after settings merge, preserving nested coordinates and inherited
+      reference-via fields. Malformed JSON, a non-array root, or simultaneous nonempty typed
+      guides is reported as a joint failure; it cannot silently select an unguided route. Blank
+      or unset is off, and the value is ignored when `pair_joint_route` is false. An argv-based
+      caller should pass compact JSON directly without shell interpolation. The current MCP
+      parameter validator additionally requires no whitespace or equals sign in this value.
+    - **`pair_joint_endpoint_guides`**: Programmatic typed array of explicit full-width endpoint
+      escapes. Use `pair_joint_endpoint_guides_json` for CLI and merged settings sources.
+      Each guide has exactly two `legs`, a shared outward `direction` (0 east, then
+      counterclockwise in 45-degree steps), and a positive `max_length_mm` per leg including
+      the handoff to the search grid. A leg identifies `net`, DSN `component`, and DSN `pin`;
+      it supplies `segments`, each with an exact DSN `layer` name and `points_mm` coordinate
+      array. All coordinates are millimetres in the input DSN frame, not editor coordinates.
+      The first point must match the actual pin, allowing at most 1 micrometre of export
+      quantization; geometry is then bound to the actual pin. A leg may specify one `via`
+      with `padstack` and `point_mm`; both legs must use compatible real via spans. Segment
+      widths come from the net class, and actual copper, attachment, length, and paired
+      terminal geometry are checked. The remote trunk is still found by joint ribbon search.
+      A guide may include `reference_vias`, each with `net`, `padstack`, and `point_mm`.
+      These return vias are new generated copper committed atomically with the two signal
+      legs, not baseline input wiring. Missing net/padstack, illegal geometry, or failed trunk
+      rolls back the whole pair and its return vias. Defaults to no guides. Guides are ignored
+      when `pair_joint_route` is false.
+    - **`pin_escape_guides_json`**: Independent, explicit single-pin fanout array as one JSON
+      string; unset/blank/empty leaves routing unchanged, including when joint routing is off.
+      The complete batch is inserted before joint or ordinary routing. Each object contains
+      `source:{component,pin,net}`, one or two `segments` with `layer`, `width_mm` and
+      `points_mm`, one `via:{padstack,point_mm}`, and positive
+      `max_total_length_mm` / `max_narrow_length_mm`. Coordinates and widths are input-DSN
+      millimetres. The first segment runs from the actual SMD pin to the via. An optional
+      second layer segment runs from that same via to a relief endpoint, with
+      `launch:{layer,point_mm,width_mm}` bound to its exact endpoint and the unchanged
+      ordinary net-class width. A one-segment escape launches from the via on its sole
+      other available signal layer. All segment widths must respect the manufacturing
+      floor; narrow length is summed across both layers for all pieces below class width.
+      Differential nets, stale identities, pre-routed sources, ambiguous layers, missing
+      fields, and any new physical violation reject the entire batch. Generated copper
+      remains fixed through ordinary routing and postprocessing. Maze and path localization
+      use the declared terminal point/layer; earlier pin/via/prefix items cannot pull the
+      ordinary route back into an undersized launch. These constraints survive private board
+      snapshots, then are cleared when the pipeline releases the guide copper.
+    - **`pair_joint_diagnostics`**: Default `false`. Logs at most five exact rejected candidate
+      geometries per search phase as `JOINT-REJECT` JSON, including actual P/N paths,
+      endpoint escapes, existing pair copper, and physical rejection details. Coordinates
+      use millimetres in the DSN frame. This option does not change search decisions.
+    - **`pair_joint_grid_mm`**: Joint centreline grid, default `0.15` mm; increased automatically
+      when a pair's width requires more turning room.
+    - **`pair_joint_breakout_width_mm`** and **`pair_joint_breakout_max_mm`**: Both must be
+      positive to enable a bounded narrow pin escape. Defaults are unset (off). The requested
+      width must respect the board's manufacturing minimum. The maximum is the full polyline
+      length of each narrow escape, not each segment. For example, `0.127` mm / `0.8` mm
+      permits a 5 mil escape no longer than 0.8 mm before restoring the net-class trunk width.
+      Clearance is unchanged; both narrow and full-width copper undergo physical DRC. SES
+      preserves each trace's actual width, and the joint report gives narrow-path count, total
+      length and longest path. This geometric exception needs impedance review for the stackup.
+    - **`pair_joint_max_expansions`**: Deterministic per-layer joint-search state limit, default
+      `80000`. Increasing it permits more search but does not change search ordering.
+    - **`pair_joint_timeout_ms`**: Per-pair search elapsed-time stop, default `15000` ms. A timeout
+      only stops the search and is reported as failure; it does not select cheaper geometry.
+      Endpoint candidate generation is not preempted on each operation, so this is not a strict
+      whole-stage deadline. No separate total pair-stage timeout is currently implemented.
     - **`item_order_seed`**: Optional extra seed for signal-item permutations after the first
       autorouter pass, for example `--router.autorouter.item_order_seed=42`. The first pass
       retains its existing ordering policy.

@@ -1139,6 +1139,9 @@ public class MazeSearchEngine {
     // process the destination items
     boolean destinationOk = false;
     for (Item currentItem : destinationItems) {
+      if (this.ctrl.suppressedConnectionItems.contains(currentItem.getId())) {
+        continue;
+      }
       if (this.autorouteEngine.isStopRequested()) {
         return false;
       }
@@ -1148,11 +1151,14 @@ public class MazeSearchEngine {
       boolean anyInactive = false;
       boolean anyActive = false;
       for (int i = 0; i < currentItem.treeShapeCount(this.searchTree); i++) {
-        TileShape currentTreeShape = currentItem.getTreeShape(this.searchTree, i);
-        if (currentTreeShape != null) {
-          destinationDistance.join(currentTreeShape.boundingBox(), currentItem.shapeLayer(i));
-        }
         int shapeLayer = currentItem.shapeLayer(i);
+        TileShape currentTreeShape =
+            this.ctrl.connectionShape(
+                currentItem, shapeLayer, currentItem.getTreeShape(this.searchTree, i));
+        if (currentTreeShape == null || currentTreeShape.isEmpty()) {
+          continue;
+        }
+        destinationDistance.join(currentTreeShape.boundingBox(), shapeLayer);
         // A plane on an inactive power layer is reached through a via: a valid destination.
         if (this.ctrl.layerActive[shapeLayer]
             || !this.autorouteEngine.board.layerStructure.layers[shapeLayer].isSignal) {
@@ -1186,6 +1192,9 @@ public class MazeSearchEngine {
     // process the start items
     Collection<IncompleteFreeSpaceExpansionRoom> startRooms = new LinkedList<>();
     for (Item currentItem : startItems) {
+      if (this.ctrl.suppressedConnectionItems.contains(currentItem.getId())) {
+        continue;
+      }
       if (this.autorouteEngine.isStopRequested()) {
         return false;
       }
@@ -1194,7 +1203,23 @@ public class MazeSearchEngine {
       currentInfo.setDestinationInfo(false);
       if (currentItem instanceof Connectable connectable) {
         for (int i = 0; i < currentItem.treeShapeCount(searchTree); i++) {
-          TileShape containedShape = connectable.getTraceConnectionShape(searchTree, i);
+          TileShape containedShape =
+              this.ctrl.connectionShape(
+                  currentItem,
+                  currentItem.shapeLayer(i),
+                  connectable.getTraceConnectionShape(searchTree, i));
+          if (containedShape == null || containedShape.isEmpty()) {
+            continue;
+          }
+          if (this.ctrl.connectionAnchors.containsKey(currentItem.getId())) {
+            // A point-only seed can choose a narrow half-plane at a nearby obstacle even
+            // when the declared endpoint has a legal wide exit around its corner. Require
+            // the initial room to contain the real width-safe octagon at that endpoint.
+            containedShape =
+                containedShape
+                    .boundingOctagon()
+                    .offset(this.ctrl.getTraceClearanceOffset(currentItem.shapeLayer(i)));
+          }
           IncompleteFreeSpaceExpansionRoom newStartRoom =
               autorouteEngine.addIncompleteExpansionRoom(
                   null, currentItem.shapeLayer(i), containedShape);
@@ -1393,6 +1418,9 @@ public class MazeSearchEngine {
     if (targetDoor == null || targetDoor.room == null || targetDoor.item == null) {
       return null;
     }
+    if (this.ctrl.suppressedConnectionItems.contains(targetDoor.item.getId())) {
+      return null;
+    }
     int layer = targetDoor.room.getLayer();
     if (layer < 0 || layer >= this.ctrl.layerCount) {
       return null;
@@ -1405,10 +1433,18 @@ public class MazeSearchEngine {
       return null;
     }
     TileShape targetShape =
-        connectable.getTraceConnectionShape(
-            this.autorouteEngine.autorouteSearchTree, targetDoor.treeEntryNo);
+        this.ctrl.connectionShape(
+            targetDoor.item,
+            layer,
+            connectable.getTraceConnectionShape(
+                this.autorouteEngine.autorouteSearchTree, targetDoor.treeEntryNo));
     if (targetShape == null || targetShape.isEmpty()) {
       return null;
+    }
+    if (this.ctrl.connectionAnchors.containsKey(targetDoor.item.getId())) {
+      TileShape anchored =
+          this.ctrl.anchoredConnectionShape(targetDoor.item, layer, targetDoor.room.getShape());
+      return anchored.isEmpty() ? null : anchored;
     }
     if (targetDoor.item instanceof DrillItem) {
       TileShape connectionShape = targetShape.intersection(targetDoor.room.getShape());

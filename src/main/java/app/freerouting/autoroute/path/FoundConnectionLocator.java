@@ -250,10 +250,16 @@ public abstract class FoundConnectionLocator {
    */
   private static TileShape calculateWidthSafeTargetShape(
       TargetItemExpansionDoor door, TileShape targetShape, AutorouteControl ctrl) {
+    int layer = door.room.getLayer();
+    if (ctrl.suppressedConnectionItems.contains(door.item.getId())) {
+      return app.freerouting.geometry.planar.IntBox.EMPTY;
+    }
+    if (ctrl.connectionAnchors.containsKey(door.item.getId())) {
+      return ctrl.anchoredConnectionShape(door.item, layer, door.room.getShape());
+    }
     if (door.item instanceof DrillItem) {
       return targetShape.intersection(door.room.getShape());
     }
-    int layer = door.room.getLayer();
     int shrinkOffset =
         (door.room instanceof ObstacleExpansionRoom)
             ? ctrl.compensatedTraceHalfWidth[layer]
