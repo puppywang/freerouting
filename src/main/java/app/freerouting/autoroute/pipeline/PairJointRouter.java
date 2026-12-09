@@ -217,16 +217,13 @@ final class PairJointRouter {
     int failed = 0;
     int skipped = 0;
     List<PairRules.PairRule> rules = new ArrayList<>(PairRules.resolve(board, settings));
-    // Tighter electrical constraints take priority, then short pairs. Time never changes order.
+    // Explicit priority nets first (a pair whose escape is the scarce resource), then tighter
+    // electrical constraints, then short pairs. Time never changes order. Without priority nets
+    // the order is the same as before.
+    // Among priority pairs, the order of autorouter.priority_net_classes is kept.
     rules.sort(
-        Comparator.comparingDouble(
-                (PairRules.PairRule r) -> r.match() ? r.skewTarget() : Double.POSITIVE_INFINITY)
-            .thenComparingInt(
-                r ->
-                    board.rules.nets.get(r.a()).isRoutedFirst()
-                            || board.rules.nets.get(r.b()).isRoutedFirst()
-                        ? 0
-                        : 1)
+        Comparator.comparingInt((PairRules.PairRule r) -> priorityRank(board, settings, r))
+            .thenComparingDouble(r -> r.match() ? r.skewTarget() : Double.POSITIVE_INFINITY)
             .thenComparingDouble(r -> endpointDistance(board, r)));
     for (PairRules.PairRule rule : rules) {
       if (!rule.pull()
@@ -1259,6 +1256,29 @@ final class PairJointRouter {
 
   static boolean noNewPhysicalClearance(RoutingBoard board, Set<String> before) {
     return before.containsAll(physicalClearanceKeys(board));
+  }
+
+  /**
+   * 0.. for a pair with a priority net: the position of its first net class in {@code
+   * priority_net_classes} (or the list length when the net is routed first for another reason);
+   * {@link Integer#MAX_VALUE} for every other pair.
+   */
+  static int priorityRank(RoutingBoard board, RouterSettings settings, PairRules.PairRule r) {
+    var a = board.rules.nets.get(r.a());
+    var b = board.rules.nets.get(r.b());
+    if (!a.isRoutedFirst() && !b.isRoutedFirst()) {
+      return Integer.MAX_VALUE;
+    }
+    String[] order = settings.autorouter.priorityNetClasses;
+    int rank = order == null ? 0 : order.length;
+    for (int i = 0; order != null && i < order.length; i++) {
+      String name = order[i] == null ? "" : order[i].trim();
+      if (name.equals(a.getNetClass().getName()) || name.equals(b.getNetClass().getName())) {
+        rank = i;
+        break;
+      }
+    }
+    return rank;
   }
 
   static boolean layerAllowed(RouterSettings settings, int layer) {
