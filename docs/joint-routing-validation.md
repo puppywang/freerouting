@@ -26,7 +26,35 @@ The value rounds upward to a representable whole trace half-width and preserves 
 imported floor. This differs from `router.neck_width_um`, a retry parameter that alone does not
 bound all pin-neckdown paths.
 
-## Current board checkpoint (2026-12-09)
+## Final board result (2026-12-10)
+
+The VL822 hub board (129 components, 425 pads, 20 pair segments, 4 layers) was routed end to
+end through the MCP (`pcb_flow_autoroute` with `doImport:false`, independent audits, a
+validation sidecar, then `pcb_flow_import_routing`) and imported into the editor.
+
+- JAR `freerouting-joint-888646ae3585.jar`, built from `60edd113` (priority pairs first, in
+  `priority_net_classes` order). Single core, seed 1, priority
+  `$1N5348,$1N5351,SSRX1+,SSRX1-,HSD1+,HSD1-`, endpoint guides plus 17 power pin escape guides,
+  no local connection guides.
+- Final job `full-route-03`: kernel COMPLETED in 187 s, 20/20 pairs joint, 0 unrouted, 176 vias,
+  output clearance set identical to the 4-item input baseline (0 new).
+- Independent audits on the frozen job inputs: all 20 pairs and 21 endpoint paths connected with
+  equal transition types; five full TX channels (across the AC capacitors) within 0.127 mm;
+  HSD0 paths A/B within the reviewed 1.27 mm branched budget; minimum width 5 mil.
+- Editor DRC after pour rebuild: one item, the whole-net HSD0 length tolerance (27.8 mil against
+  the editor's global 10 mil). For the branched Type-C pair the whole-net length is not a path
+  measurement; the per-path budget above is the accepted gate. No geometry errors.
+
+The first MCP route (`full-route-02`, same parameters) also produced three Slot Region clearance
+errors: the MCP DSN preparation grew round NPTH holes for the 0.3 mm board-edge rule but not the
+polygonal oval slot of the Type-C shell. That was fixed in the MCP (`dsn_prep.py`) and the board
+rerouted; this was not a router fault.
+
+Default-off equivalence was repeated with the final JAR: RC4 and H723, seeds 0 and 1, all four
+SES byte-identical to native and no joint stage run
+(`E:/HomeProject/free-router/runs/usb3-hub-20261209/off-equivalence-888646/results.json`).
+
+## Earlier board checkpoint (2026-12-09)
 
 The following historical milestone is not the final artifact. The later shared physical matcher,
 connector path audit, endpoint guides, atomic return vias, and per-leg obstacle changes require
@@ -203,7 +231,7 @@ and the adjacent SES.
 
 ## Remaining acceptance work
 
-The modified board still needs a full routing run and editor readback. Joint geometry alone
+The full routing run and editor readback are done (see "Final board result"). Joint geometry alone
 does not establish USB 10 Gbit/s signal integrity: several original-board pairs still exceed
 their skew targets before length matching. Final acceptance must check all required pair
 segments, gap, per-segment width, bounded narrow escapes, equal paired-via spans, endpoint
