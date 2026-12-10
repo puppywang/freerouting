@@ -1,6 +1,6 @@
 # free-router 分支：差分对成对布线和等长
 
-分支 `free-router`，从 `v2.6.0` 拉出，只在本地维护。目的是让 Freerouting 按差分对布线（P、N 并排）并做等长绕线。free-router（`E:/HomeProject/free-router`）用它做评测和布线。
+分支 `free-router`，从 `v2.6.0` 拉出，推送在 <https://github.com/puppywang/freerouting>（公开 fork，不向上游提 PR，除非另行决定）。目的是让 Freerouting 按差分对布线（P、N 并排）并做等长绕线。free-router（`E:/HomeProject/free-router`）用它做评测和布线。
 
 > 状态（2026-12-09）：拉近、绕线、DSN 差分对、原生 exe 交付已完成，见第 9 节。第 1–8 节是调研和原型的记录。
 
